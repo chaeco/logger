@@ -1,17 +1,25 @@
 import * as fs from 'fs'
-import { Logger } from '../src/core/logger'
+import { Logger as _Logger } from '../src/core/logger'
 import { CallerInfoHelper } from '../src/utils/caller-info'
+
+import { tracked, closeTracked, rmDir } from './helpers/lifecycle'
+
+// 被测类包一层：构造即登记，afterEach 统一 close（否则常驻 fd 会让目录删不掉）
+const Logger = tracked(_Logger)
 
 const TEST_DIR = './test-logs-logger'
 const TEST_DIR_2 = './test-logs-logger-2'
 
 function cleanup() {
-  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true, force: true })
-  if (fs.existsSync(TEST_DIR_2)) fs.rmSync(TEST_DIR_2, { recursive: true, force: true })
+  if (fs.existsSync(TEST_DIR)) rmDir(TEST_DIR)
+  if (fs.existsSync(TEST_DIR_2)) rmDir(TEST_DIR_2)
 }
 
 beforeEach(cleanup)
-afterEach(cleanup)
+afterEach(async () => {
+  await closeTracked()
+  cleanup()
+})
 
 type LoggerWithFileManager = {
   fileManager?: unknown

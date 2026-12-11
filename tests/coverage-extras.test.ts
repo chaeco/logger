@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import * as fs from 'fs'
-import { Logger } from '../src/core/logger'
-import { NodeWriter } from '../src/file/node-writer'
-import { FileManager } from '../src/file/file-manager'
+import { Logger as _Logger } from '../src/core/logger'
+import { NodeWriter as _NodeWriter } from '../src/file/node-writer'
+import { FileManager as _FileManager } from '../src/file/file-manager'
 import { CallerInfoHelper } from '../src/utils/caller-info'
 import { LogFormatter } from '../src/utils/formatter'
 import { redact } from '../src/utils/redact'
@@ -10,14 +10,24 @@ import { safeStringify } from '../src/utils/serialize'
 import { todayKey, resetDayKeyCache } from '../src/utils/date-utils'
 import type { Transport } from '../src/core/types'
 
+import { tracked, closeTracked, rmDir } from './helpers/lifecycle'
+
+// 被测类包一层：构造即登记，afterEach 统一 close（否则常驻 fd 会让目录删不掉）
+const Logger = tracked(_Logger)
+const FileManager = tracked(_FileManager)
+const NodeWriter = tracked(_NodeWriter)
+
 const TEST_DIR = './test-logs-extras'
 
 function cleanup() {
-  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true, force: true })
+  if (fs.existsSync(TEST_DIR)) rmDir(TEST_DIR)
 }
 
 beforeEach(cleanup)
-afterEach(cleanup)
+afterEach(async () => {
+  await closeTracked()
+  cleanup()
+})
 
 // ─── transport 生命周期 ──────────────────────────────────────────────────────
 

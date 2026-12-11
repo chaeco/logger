@@ -1,7 +1,12 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as zlib from 'zlib'
-import { NodeWriter } from '../src/file/node-writer'
+import { NodeWriter as _NodeWriter } from '../src/file/node-writer'
+
+import { tracked, closeTracked, rmDir } from './helpers/lifecycle'
+
+// 被测类包一层：构造即登记，afterEach 统一 close（否则常驻 fd 会让目录删不掉）
+const NodeWriter = tracked(_NodeWriter)
 
 const TEST_DIR = './test-logs-nw'
 
@@ -33,7 +38,7 @@ function makeOptions(
 }
 
 function cleanup() {
-  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true, force: true })
+  if (fs.existsSync(TEST_DIR)) rmDir(TEST_DIR)
 }
 
 function getRecentPastDate(): string {
@@ -62,7 +67,10 @@ async function waitFor(condition: () => boolean, timeoutMs = 2000) {
 }
 
 beforeEach(cleanup)
-afterEach(cleanup)
+afterEach(async () => {
+  await closeTracked()
+  cleanup()
+})
 
 type NodeWriterInternals = {
   currentFilePath: string

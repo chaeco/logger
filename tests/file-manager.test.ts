@@ -1,15 +1,23 @@
 import * as fs from 'fs'
 import { NodeWriter } from '../src/file/node-writer'
-import { FileManager } from '../src/file/file-manager'
+import { FileManager as _FileManager } from '../src/file/file-manager'
+
+import { tracked, closeTracked, rmDir } from './helpers/lifecycle'
+
+// 被测类包一层：构造即登记，afterEach 统一 close（否则常驻 fd 会让目录删不掉）
+const FileManager = tracked(_FileManager)
 
 const TEST_DIR = './test-logs-fm'
 
 function cleanup() {
-  if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true, force: true })
+  if (fs.existsSync(TEST_DIR)) rmDir(TEST_DIR)
 }
 
 beforeEach(cleanup)
-afterEach(cleanup)
+afterEach(async () => {
+  await closeTracked()
+  cleanup()
+})
 
 // ─── 构造与默认值 ─────────────────────────────────────────────────────────────
 
