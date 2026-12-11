@@ -1,0 +1,101 @@
+# @chaeco/logger
+> Zero-dependency Node.js logger for production services: level filtering, console output, size-rotated file output with gzip archives, bounded async batch writes, path-based redaction of log data, AsyncLocalStorage request context, custom transports, and pm2/cluster-safe per-process filenames.
+
+Machine-readable entry point. Every fact below is verified against `src/` and `dist/index.d.ts`; the canonical defaults table is `docs/reference.md`.
+
+## Quick facts
+
+- Package: `@chaeco/logger`
+- Version: 1.1.0 (MIT)
+- Runtime dependencies: none (zero dependencies; `dependencies` is absent from `package.json`)
+- Node: `>= 18` (`engines.node`); TypeScript compiles to `ES2020` with `lib: ["ES2020"]`
+- Module format: dual build — `import` resolves to `dist/index.mjs` (ESM), `require` to `dist/index.js` (CJS), types at `dist/index.d.ts`
+- Side effects: `sideEffects: false`; importing the package creates no directory and no file, the default instance writes on first log call
+- Install: `npm install @chaeco/logger`
+- Entry points: `Logger` (class), `createLogger(options?)` (factory), `logger` (pre-built default instance)
+
+## Minimal example
+
+```js
+// app.mjs — run with: node app.mjs
+import { createLogger } from '@chaeco/logger'
+
+const log = createLogger({
+  name: 'app',
+  file: { path: './logs', filename: 'app', maxSize: 10 * 1024 * 1024, maxFiles: 30 },
+  async: { enabled: true },
+})
+
+log.info('started', { port: 3000 })
+await log.close()
+```
+
+## Docs
+
+- [README.md](README.md): install, quick start, full API contract, behavior semantics, error table, compatibility.
+- [README.zh-CN.md](README.zh-CN.md): Chinese mirror of README, same sections and same information.
+- [docs/reference.md](docs/reference.md): authoritative table of every option, default, method, event and the 10 invariants.
+- [docs/examples.md](docs/examples.md): runnable recipes — levels, argument shapes, JSON output, custom formatter, events, redaction, context, transports, queue monitoring.
+- [docs/production.md](docs/production.md): per-QPS configuration, multi-process filename behavior, durability boundary, monitoring wiring, disk sizing.
+- [docs/performance.md](docs/performance.md): cost of async writes, `includeStack`, JSON vs plain text, console output, rotation settings, and memory footprint.
+- [docs/migration-1.1.md](docs/migration-1.1.md): 1.0.x to 1.1.0 breaking defaults and operation changes, with before/after snippets.
+- [docs/architecture.mmd](docs/architecture.mmd): Mermaid class diagram of Logger / FileManager / AsyncQueue / NodeWriter / Transport.
+- [docs/layers.mmd](docs/layers.mmd): Mermaid layering diagram of the four source folders.
+- [docs/log-flow.mmd](docs/log-flow.mmd): Mermaid flow of one log call from API to disk, including the circuit-breaker branch.
+- [CHANGELOG.md](CHANGELOG.md): released changes per version; 1.1.0 is the current entry.
+
+## API
+
+Runtime exports:
+
+- `new Logger(options?: LoggerOptions): Logger` — constructs an instance and, unless `file.enabled === false`, its file writer.
+- `createLogger(options?: LoggerOptions): Logger` — same as `new Logger(options)`, exists to avoid module-level singletons.
+- `logger: Logger` — pre-built instance: `name: 'app'`, `level: 'info'`, files in `./logs` (10 MB, 30 files), console enabled with timestamps.
+
+`Logger` members:
+
+- `log(level: LogLevel, ...args: any[]): void` — dynamic level entry point; filtered by level, then by sink presence.
+- `debug(...args)`, `info(...args)`, `warn(...args)`, `error(...args): void` — level shortcuts; argument shapes: no args, `(message)`, `(message, data)`, `(message, a, b)` (data becomes `[a, b]`), `(Error)` (data becomes `{ error: { message, name, stack } }`).
+- `setLevel(level: LogLevel): void` — change the threshold at runtime and emit `levelChange`.
+- `getLevel(): LogLevel` — current threshold.
+- `levelEnabled(level: LogLevel): boolean` — whether that level would be emitted; use it to skip building expensive arguments.
+- `runWithContext<T>(context: Record<string, unknown>, fn: () => T): T` — run `fn` with fields merged into `context` of every entry logged inside.
+- `getContext(): Record<string, unknown> | undefined` — static `context` merged with the active async context.
+- `child(name: string): Logger` — child instance named `parent:child` sharing the parent's `FileManager`, event handlers and caller-info cache.
+- `configureFormat(options: Partial<FormatOptions>): void` — partial update of the format settings.
+- `configureErrorHandling(options: ErrorHandlingOptions): void` — partial update of `silent` / `onError` / `fallbackToConsole`.
+- `updateConfig(options: LoggerOptions): Promise<void>` — runtime reconfiguration; `file` and `async` rebuild the file writer, `name` / `transports` / `context` / `flushOnExit` are not applied.
+- `on(type: LoggerEventType, handler: LoggerEventHandler): void` / `off(...)` — subscribe/unsubscribe to `levelChange`, `fileWriteError`, `error`, `drop`.
+- `flush(): Promise<void>` — write buffered lines to disk, instance stays usable.
+- `close(): Promise<void>` — final: flush, release the file descriptor, close transports; later log calls are ignored.
+- `handleProcessSignals(signals?: NodeJS.Signals[], timeoutMs?: number): () => void` — flush before the default signal exit, returning an uninstall function.
+- `getQueueStatus(): { size: number; isWriting: boolean; degraded: boolean; dropped: number }` — async queue health; all zeros when `async.enabled` is not set.
+- `init(): void` — create the log directory and locate today's shard eagerly instead of on first write.
+
+Type exports:
+
+- `type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent'` — log severities, ascending priority `0, 1, 2, 3, 999`.
+- `interface LoggerOptions` — constructor options: `level`, `file`, `console`, `name`, `format`, `async`, `errorHandling`, `transports`, `context`, `flushOnExit`.
+- `interface FileOptions` — `enabled`, `path`, `maxSize`, `maxFiles`, `filename`, `maxAge`, `compress`, `retryCount`, `retryDelay`, `splitByProcess`.
+- `interface ConsoleOptions` — `enabled`, `colors`, `timestamp`.
+- `interface FormatOptions` — `enabled`, `timestampFormat`, `formatter`, `includeStack`, `includeName`, `json`, `jsonIndent`, `redact`, `maxMessageLength`.
+- `interface AsyncWriteOptions` — `enabled`, `queueSize`, `batchSize`, `flushInterval`, `overflowStrategy`, `failureThreshold`, `backoffBase`, `backoffMax`, `blockTimeout`.
+- `interface ErrorHandlingOptions` — `silent`, `onError`, `fallbackToConsole`.
+- `interface LogEntry` — `level`, `message`, `timestamp`, `name?`, `file?`, `line?`, `data?`, `context?`; handed to `formatter` and `transports`.
+- `type LoggerEventType = 'error' | 'fileWriteError' | 'levelChange' | 'drop'` — emittable event names.
+- `type LoggerEventHandler = (event: LoggerEvent) => void` — event listener type.
+- `interface LoggerEvent` — `type`, `message`, `timestamp`, `error?`, `data?`.
+- `interface Transport` — `name?`, `write(entry, format)`, `flush?()`, `close?()`.
+- `interface TransportFormat` — `plain(): string` (file format, always timestamped), `console(): string` (may carry ANSI colors); both are lazy.
+
+## Constraints
+
+- Node.js only. Uses the builtins `fs`, `path`, `zlib`, `util`, `async_hooks`; there is no browser or edge-runtime build, and no fallback shim.
+- File output requires a writable local filesystem for `path`; object storage, syslog, and network sinks are not built in — write a `Transport` instead.
+- No `fsync`: lines are handed to the OS page cache via `fs.writeSync`, so a machine or kernel crash can lose the last writes, while a process crash does not.
+- One writer per filename set. Processes sharing one `path + filename` are unsupported (rotation and pruning collide); filenames are split per process by default.
+- Async mode is not lossless by design: `overflowStrategy: 'drop'`, the circuit breaker (`failureThreshold`), and `blockTimeout` all discard lines. Drops are bounded and countable via `drop` events and `getQueueStatus().dropped`.
+- `format.redact` applies to the `data` argument only. `message` and `context` are written verbatim.
+- Rotation is size-based plus a local-midnight date roll; there is no hourly/time-based rotation and no external logrotate integration.
+- `close()` is final: later log calls return immediately, whether or not async writes are enabled.
+- `child()` shares state inside one process only; it does not cross process or worker-thread boundaries.

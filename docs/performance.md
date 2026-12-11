@@ -1,3 +1,9 @@
+---
+title: 性能优化指南
+summary: 异步写入、includeStack、JSON、控制台输出与轮转参数的实测开销，1.0.5 → 1.1.0 对比，以及内存占用估算（npm run bench 可复现）。
+tags: [performance, benchmarks, tuning]
+---
+
 # 性能优化指南
 
 > **运行时要求**：仅支持 Node.js，不支持浏览器环境。

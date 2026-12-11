@@ -1,3 +1,9 @@
+---
+title: 生产环境部署指南
+summary: 按 QPS 的推荐配置、文件管理策略、pm2 / cluster 多进程行为、异步参数与熔断、脱敏、上下文、transport、持久性边界、关闭流程、磁盘估算。
+tags: [production, deployment, pm2, monitoring]
+---
+
 # 生产环境部署指南
 
 > **运行时要求**：仅支持 Node.js（>= 18），不支持浏览器环境。
@@ -124,7 +130,9 @@ new Logger({ file: { path: './logs', filename: 'app' } })
 ```
 
 识别依据：`pm_id`（pm2，cluster/fork 模式都有）、`NODE_APP_INSTANCE`、`NODE_UNIQUE_ID`（Node cluster）。
-自定义进程管理器可以设置 `LOGGER_PROCESS_ID`，或直接 `splitByProcess: true`。
+识别依据：`pm_id`（pm2，cluster/fork 模式都有）、`NODE_APP_INSTANCE`、`NODE_UNIQUE_ID`（Node cluster）。
+自定义进程管理器可以设置 `LOGGER_PROCESS_ID`。`splitByProcess: true` 只是强制开启拆分：
+四个环境变量都没有时，文件名保持不变（没有可用的进程标识就无后缀可加）。
 
 实测（3 进程 × 3000 条，`maxFiles: 4`，`maxSize: 20 KB`）：
 
@@ -204,6 +212,7 @@ format: {
 - 路径用 `.` 分隔，`*` 匹配任意一层（数组下标也算一层）。
 - 命中后替换为 `[REDACTED]`，原始对象不会被修改。
 - 未配置时不产生任何拷贝开销。
+- 只作用于 `data` 参数；`message` 与 `context` 原样输出。
 
 ---
 
@@ -260,7 +269,9 @@ const log = new Logger({
 ## 优雅关闭
 
 **正常退出**：`process.once('exit')` 钩子会同步刷掉队列里剩余消息（仅异步模式注册）。
-`process.exit()` 与 `kill -9` 无法拦截，重要场景仍建议显式关闭：
+`process.exit()` 与未捕获异常同样会触发 `exit` 事件，队列照样被刷掉；真正拦不住的是信号：
+`SIGINT` / `SIGTERM` / `SIGKILL` 不执行 `exit` 钩子（用 `handleProcessSignals()` 接管），
+重要场景仍建议显式关闭：
 
 ```typescript
 async function shutdown(signal: string) {
@@ -320,13 +331,13 @@ chmod 755 /var/log/myapp
 
 ## 磁盘空间估算
 
-```
+```text
 daily_size = avg_msg_bytes × msgs_per_second × 86400
 total_size = daily_size × maxAge
 ```
 
 例：平均消息 200 B，1000 条/秒，保留 7 天：
-```
+```text
 200 × 1000 × 86400 × 7 ≈ 120 GB
 ```
 

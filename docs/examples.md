@@ -1,3 +1,9 @@
+---
+title: 使用示例
+summary: 逐个特性的可运行片段：快速开始、子 Logger、级别、参数形式、异步队列、JSON、自定义 formatter、事件、错误处理、运行时重配、优雅关闭、脱敏、请求上下文、transport、队列监控。
+tags: [examples, how-to, recipes]
+---
+
 # 使用示例
 
 本文档展示 `@chaeco/logger` 的常见用法。`examples/basic.ts`、`advanced.ts`、`production.ts` 覆盖了其中的主线场景，可直接运行。
@@ -15,7 +21,7 @@ import { logger } from '@chaeco/logger'
 
 logger.info('应用启动')
 logger.warn('内存使用率偏高', { usage: '78%' })
-logger.error('数据库连接失败', new Error('ECONNREFUSED'))
+logger.error(new Error('数据库连接失败')) // Error 作为第一个参数，message / name / stack 都会保留
 ```
 
 ---
@@ -94,11 +100,13 @@ log.error(new Error('未捕获异常'))
 log.debug('多字段调试', { a: 1 }, { b: 2 })
 ```
 
+第二个参数是 `Error` 时它落在 `data` 里，序列化结果是 `{}`——`JSON.stringify` 看不到 `Error` 的自有可枚举属性。需要 `message` / `name` / `stack` 就把错误放在第一个参数。
+
 ---
 
 ## 异步批量写入
 
-适合高并发、高吞吐服务，显著降低 I/O 阻塞。
+适合高并发、高吞吐服务，把写 I/O 从调用路径上移开。
 
 ```typescript
 const log = new Logger({
@@ -121,7 +129,7 @@ const log = new Logger({
 
 ## JSON 格式输出
 
-适合 ELK、Loki、Datadog 等日志采集系统。
+适合 ELK、Loki、Datadog 这类日志采集系统。
 
 ```typescript
 const log = new Logger({
@@ -222,7 +230,7 @@ process.on('SIGTERM', async () => {
 
 ---
 
-## 脱敏（合规必备）
+## 脱敏
 
 密码、令牌这类字段不该出现在任何日志里。`redact` 在进入输出通道之前统一处理：
 
@@ -245,6 +253,7 @@ log.info('登录', { user: { name: 'alice', pwd: 'hunter2' } })
 - 原始对象不会被修改。
 - 未配置时不产生任何深拷贝开销。
 - 文件 / 控制台 / transport 看到的是同一份脱敏后的数据。
+- 只作用于 `data` 参数（上面例子里的第二个参数）。`message` 与 `context`（含 `runWithContext` 写入的字段）原样输出。
 
 ---
 
@@ -308,7 +317,8 @@ if (log.levelEnabled('debug')) {
 ```typescript
 await log.flush() // 队列刷盘，实例继续可用（serverless / 测试常用）
 
-// 进程正常退出时也会自动刷一次（仅异步模式）；process.exit() 与 kill -9 无法拦截
+// 进程正常退出、显式 process.exit()、未捕获异常都会自动刷一次（仅异步模式）；
+// 信号（SIGINT / SIGTERM / SIGKILL）不会触发 exit 钩子，需要 handleProcessSignals()
 await log.close() // 刷盘 + 释放句柄 + 关闭 transport
 ```
 

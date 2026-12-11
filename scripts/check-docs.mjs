@@ -230,10 +230,13 @@ const linkFiles = [
   'README.md',
   'README.zh-CN.md',
   'CLAUDE.md',
+  'AGENTS.md',
+  'llms.txt',
   'docs/examples.md',
   'docs/reference.md',
   'docs/performance.md',
   'docs/production.md',
+  'docs/migration-1.1.md',
 ]
 for (const file of linkFiles) {
   if (!fs.existsSync(path.join(root, file))) continue
@@ -242,6 +245,156 @@ for (const file of linkFiles) {
   for (const m of text.matchAll(/\]\((\.{1,2}\/[^)#\s]+)(?:#[^)]*)?\)/g)) {
     const target = path.resolve(baseDir, m[1])
     if (!fs.existsSync(target)) fail(`${file}: 链接指向不存在的文件 ${m[1]}`)
+  }
+}
+
+// ─── 6. 公开导出 vs 文档 ────────────────────────────────────────────────
+
+/** 从 src/index.ts 解析运行时导出与类型导出（单一事实来源：源码本身） */
+function exportedSymbols() {
+  const src = read('src/index.ts')
+  const names = new Set()
+  for (const m of src.matchAll(/export\s+(?:const|let|function|class)\s+([A-Za-z_$][\w$]*)/g)) {
+    names.add(m[1])
+  }
+  for (const m of src.matchAll(/export\s+(?:type\s+)?\{([^}]*)\}/g)) {
+    for (const part of m[1].split(',')) {
+      const name = part
+        .trim()
+        .split(/\s+as\s+/)
+        .pop()
+        ?.trim()
+      if (name && /^[A-Za-z_$][\w$]*$/.test(name)) names.add(name)
+    }
+  }
+  return [...names].sort()
+}
+
+const symbols = exportedSymbols()
+if (symbols.length === 0) {
+  fail('src/index.ts: 解析不到任何导出（check-docs.mjs 的正则需要更新）')
+} else {
+  for (const file of ['README.md', 'llms.txt']) {
+    if (!fs.existsSync(path.join(root, file))) {
+      fail(`缺少 ${file}（公开导出必须在其中逐项说明）`)
+      continue
+    }
+    const text = read(file)
+    const missing = symbols.filter((name) => !new RegExp(`\\b${name}\\b`).test(text))
+    if (missing.length > 0) {
+      fail(`${file}: 未提及公开导出 ${missing.join(', ')}（来自 src/index.ts）`)
+    }
+  }
+}
+
+// ─── 7. README 骨架（章节顺序） ───────────────────────────────────────────
+
+const readmeSkeleton = {
+  'README.md': [
+    '## Install',
+    '## Quick start',
+    '## API',
+    '## Behavior',
+    '## Errors',
+    '## Compatibility',
+    '## Docs',
+    '## License',
+  ],
+  'README.zh-CN.md': [
+    '## 安装',
+    '## 快速开始',
+    '## API',
+    '## 行为',
+    '## 错误',
+    '## 兼容性',
+    '## 文档',
+    '## 许可证',
+  ],
+}
+
+for (const [file, sections] of Object.entries(readmeSkeleton)) {
+  if (!fs.existsSync(path.join(root, file))) continue
+  const text = read(file)
+  let previous = -1
+  for (const section of sections) {
+    const at = text.indexOf(`${section}\n`)
+    if (at === -1) {
+      fail(`${file}: 缺少章节 ${section}`)
+      continue
+    }
+    if (at < previous) fail(`${file}: 章节 ${section} 的顺序不对`)
+    previous = at
+  }
+}
+
+// ─── 8. LLM 语料（llms.txt / llms-full.txt） ─────────────────────────────
+
+const docsMarkdown = () =>
+  fs
+    .readdirSync(path.join(root, 'docs'))
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .map((name) => `docs/${name}`)
+
+const llmsFile = 'llms.txt'
+if (!fs.existsSync(path.join(root, llmsFile))) {
+  fail('缺少 llms.txt（面向 AI/LLM 的文档索引）')
+} else {
+  const text = read(llmsFile)
+  const lines = text.replace(/\n$/, '').split('\n')
+  if (lines[0] !== '# @chaeco/logger') fail(`${llmsFile}: 首行必须是 \`# @chaeco/logger\``)
+  if (!/^> \S/.test(lines[1] ?? '')) {
+    fail(`${llmsFile}: 第二行必须是一句话定义（blockquote）`)
+  }
+  if (lines.length >= 200) {
+    fail(`${llmsFile}: ${lines.length} 行，超过 llmstxt.org 约定的 200 行上限`)
+  }
+  for (const section of ['Quick facts', 'Minimal example', 'Docs', 'API', 'Constraints']) {
+    if (!lines.includes(`## ${section}`)) fail(`${llmsFile}: 缺少 \`## ${section}\` 章节`)
+  }
+  if (!text.includes(version)) fail(`${llmsFile}: 没有当前版本号 ${version}`)
+  const nodeClaim = text.match(/Node:\s*`>=\s*(\d+)`/)
+  if (!nodeClaim) {
+    warnings.push(`${llmsFile}: 没找到 Node 版本声明（检查正则是否需要更新）`)
+  } else if (nodeClaim[1] !== nodeRange) {
+    fail(`${llmsFile}: 声明 Node >= ${nodeClaim[1]}，但 package.json engines 是 >= ${nodeRange}`)
+  }
+  if (!text.includes('npm install @chaeco/logger')) {
+    fail(`${llmsFile}: 缺少安装命令 npm install @chaeco/logger`)
+  }
+  const listedDocs = ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', ...docsMarkdown()]
+  for (const file of listedDocs) {
+    if (!text.includes(`](${file})`)) fail(`${llmsFile}: ## Docs 未列出 ${file}`)
+  }
+  // llms.txt 用裸相对路径（docs/x.md），上面的相对链接检查只看 ./ 开头，这里单独覆盖
+  for (const m of text.matchAll(/\]\(([^)\s]+)\)/g)) {
+    const target = m[1]
+    if (/^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#')) continue
+    const clean = target.split('#')[0]
+    if (clean && !fs.existsSync(path.resolve(root, clean))) {
+      fail(`${llmsFile}: 链接指向不存在的文件 ${target}`)
+    }
+  }
+  const example = text.match(/## Minimal example\n+```[a-z]+\n([\s\S]*?)```/)
+  if (!example) {
+    fail(`${llmsFile}: ## Minimal example 需要一个带语言标签的代码块`)
+  } else if (example[1].replace(/\n$/, '').split('\n').length > 15) {
+    fail(`${llmsFile}: ## Minimal example 超过 15 行`)
+  }
+}
+
+const llmsFullFile = 'llms-full.txt'
+if (!fs.existsSync(path.join(root, llmsFullFile))) {
+  fail('缺少 llms-full.txt（运行 npm run docs:llms 生成）')
+} else {
+  try {
+    execFileSync(process.execPath, [path.join(root, 'scripts', 'build-llms.mjs'), '--check'], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch {
+    fail('llms-full.txt 已过期：运行 npm run docs:llms 重新生成')
   }
 }
 

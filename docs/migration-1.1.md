@@ -1,3 +1,9 @@
+---
+title: 从 1.0.x 升级到 1.1.0
+summary: 1.1.0 的 4 个默认值变更与 3 个运维语义变化，含 30 秒检查清单、逐项 before/after、迁移后自检与回滚路径。
+tags: [migration, breaking-changes, upgrade]
+---
+
 # 从 1.0.x 升级到 1.1.0
 
 1.1.0 有 4 个 breaking change（默认值/行为变了）和 3 个影响运维的语义变化。
@@ -77,7 +83,7 @@ const devLog = new Logger({ file: { enabled: false }, format: { json: false } })
 **这是最容易踩的一条。** 1.1.0 起，检测到 `pm_id` / `NODE_APP_INSTANCE` / `NODE_UNIQUE_ID` 时，
 文件名会自动带上进程后缀：
 
-```
+```text
 1.0.x:  logs/app-2026-12-11.log          （N 个进程抢同一个文件）
 1.1.0:  logs/app-pm0-2026-12-11.log
         logs/app-pm1-2026-12-11.log

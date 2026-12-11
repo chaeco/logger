@@ -32,6 +32,7 @@
     "format:check": "prettier --check \"src/**/*.ts\" \"examples/**/*.ts\" \"bench/**/*.mjs\" \"scripts/**/*.mjs\"",
     "docs": "typedoc --out docs/api src/index.ts",
     "docs:check": "node scripts/check-docs.mjs",
+    "docs:llms": "node scripts/build-llms.mjs",
     "verify": "node scripts/verify.mjs",
     "prepublishOnly": "npm run verify -- --fast"
   },
@@ -75,7 +76,10 @@
   "files": [
     "dist",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "llms.txt",
+    "llms-full.txt",
+    "AGENTS.md"
   ],
   "publishConfig": {
     "access": "public",

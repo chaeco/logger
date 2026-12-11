@@ -1,264 +1,368 @@
 # @chaeco/logger
 
-A feature-rich, high-performance logging library for Node.js.
+Node.js production logger: level filtering, size-rotated files with gzip, bounded async batch writes, path-based redaction, AsyncLocalStorage context, custom transports, pm2/cluster-safe filenames, zero runtime deps.
 
 [![npm version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://github.com/chaeco/logger)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Build](https://img.shields.io/badge/build-passing-brightgreen.svg)](https://github.com/chaeco/logger)
 [![Tests](https://img.shields.io/badge/tests-264%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
 
-[English](README.md) | [中文](README.zh-CN.md)
+**[English](./README.md) · [简体中文](./README.zh-CN.md) · [CHANGELOG](./CHANGELOG.md) · [llms.txt](./llms.txt) · [AGENTS.md](./AGENTS.md)**
 
-## Features
-
-- ✅ **Standard Log Levels**: `debug`, `info`, `warn`, `error`, and `silent`.
-- ✅ **Optional Caller Info**: File/line capture via `includeStack` (off by default for speed).
-- ✅ **File Management**: Size-based rotation, age/count cleanup, Gzip compression.
-- ✅ **Async Queue**: Batch writing with `drop` / `block` strategies.
-- ✅ **Formatting**: Plain text, JSON, and custom `formatter` function.
-- ✅ **Event Hooks**: `levelChange`, `fileWriteError` event listeners.
-- ✅ **Child Logger**: `logger.child('module')` inherits config with scoped name.
-- ✅ **Redaction**: Mask passwords/tokens by path (`redact: ['user.pwd']`).
-- ✅ **Request Context**: `runWithContext()` auto-attaches `requestId`/`traceId` via AsyncLocalStorage.
-- ✅ **Custom Transports**: Pipe entries to Sentry/Kafka/anything without forking.
-- ✅ **pm2 / cluster ready**: Auto per-process filenames + optional signal flushing.
-- ✅ **ESM + CJS**: Dual build with proper `exports` map.
-- ✅ **TypeScript Native**: Full type safety and intellisense.
-- ⚠️ **Node.js only**: Browser environments are not supported.
-
-## Installation
+## Install
 
 ```bash
 npm install @chaeco/logger
 ```
 
-## Quick Start
+| Requirement | Value |
+|---|---|
+| Node.js | `>= 18` |
+| Runtime dependencies | none |
+| Module formats | ESM (`import`) and CommonJS (`require`) |
+| TypeScript | shipped types, no `@types/*` package needed |
 
-### Basic Usage
+## Quick start
 
-```typescript
-import { logger } from '@chaeco/logger'
+```ts
+// quick-start.ts — run with: npx tsx quick-start.ts
+import { createLogger } from '@chaeco/logger'
 
-// Use directly - directory is created automatically on first write
-logger.info('Application started')
-logger.warn('Warning detected', { code: 4001 })
-logger.error(new Error('Database connection failed'))
-logger.debug('Debug details', { timing: 142 })
+const log = createLogger({
+  name: 'api',
+  level: 'info',
+  file: { path: './logs', filename: 'api', maxSize: 10 * 1024 * 1024, maxFiles: 30, compress: true },
+  async: { enabled: true, queueSize: 5000, batchSize: 200, flushInterval: 500 },
+})
 
-// Disable logging
-logger.setLevel('silent')
+log.info('server started', { port: 3000 })
+log.warn('slow query', { ms: 3200 })
+log.error(new Error('db connection lost'))
+
+await log.flush() // write buffered lines to disk, the instance stays usable
+await log.close() // flush + release the file descriptor + close transports
 ```
 
-> **Note**: Log directories are created automatically upon the first log entry. No manual initialization is required.
+The log directory is created on the first write; `log.init()` forces it earlier. The package also ships a pre-built default instance (`import { logger } from '@chaeco/logger'`) writing to `./logs`; `createLogger()` is preferred because the configuration is explicit and injectable in tests.
 
-### Advanced Configuration
+## API
 
-```typescript
+Runtime exports are `Logger`, `createLogger` and `logger`; the type exports are listed at the end of this section.
+
+### `new Logger(options?) => Logger`
+
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `options` | `LoggerOptions` | no | `{}` | Instance configuration; every field is optional (see [docs/reference.md](docs/reference.md)). |
+
+**Returns** `Logger` — a usable instance. Nothing is written and no directory is created here.
+
+**Throws** — never for configuration problems. A failed `mkdir` or file init is reported through `errorHandling.onError` with context `Failed to create log directory "<path>"` or `Failed to initialize FileManager`.
+
+```ts
 import { Logger } from '@chaeco/logger'
 
-const logger = new Logger({
-  level: 'info',
-  name: 'api-service',
-  file: {
-    path: './logs',
-    maxSize: 10 * 1024 * 1024, // 10MB
-    maxFiles: 30,
-    maxAge: 30, // days
-    compress: true, // gzip logs older than today
-  },
-  console: { enabled: true, colors: true, timestamp: true },
-  async: {
-    enabled: true,
-    queueSize: 5000, // default: suitable for medium-high concurrency
-    batchSize: 200,
-    flushInterval: 500,
-    overflowStrategy: 'block', // recommended: prevents log loss
-  },
-  format: { json: true, jsonIndent: 2 },
-  errorHandling: {
-    silent: true,
-    onError: (err, ctx) => console.error(`[${ctx}]`, err.message),
-  },
-})
+const log = new Logger({ name: 'api', file: { path: './logs', maxSize: 1024 * 1024 } })
+log.info('ready')
+await log.close()
 ```
 
-#### Async Queue Configuration Guide
+#### Methods
 
-Choose async queue parameters based on application QPS (only when `async.enabled: true`):
+| Signature | Returns | Throws | Notes |
+|---|---|---|---|
+| `log(level, ...args)` | `void` | never | Entry point for dynamic levels; applies level filter, then sink check. |
+| `debug(...args)` / `info(...args)` / `warn(...args)` / `error(...args)` | `void` | never | Shortcuts for `log()`; argument shapes are in [Behavior](#log-call-shapes). |
+| `setLevel(level)` | `void` | never | Emits `levelChange` with `{ oldLevel, newLevel }`. |
+| `getLevel()` | `LogLevel` | never | Current threshold. |
+| `levelEnabled(level)` | `boolean` | never | `true` when that level would be emitted; use it to skip expensive argument construction. |
+| `runWithContext(context, fn)` | return value of `fn` | rethrows whatever `fn` throws | Fields merge into `context` of every entry logged inside `fn`, across awaits. |
+| `getContext()` | `Record<string, unknown> \| undefined` | never | Static `context` merged with the active async context, dynamic keys win. |
+| `child(name)` | `Logger` | never | Name becomes `parent:child`; shares the parent `FileManager`, event handlers and caller-info cache. |
+| `configureFormat(options)` | `void` | never | Partial update: `enabled`, `timestampFormat`, `formatter`, `includeStack`, `includeName`, `json`, `jsonIndent`, `redact`, `maxMessageLength`. |
+| `configureErrorHandling(options)` | `void` | never | Partial update: `silent`, `onError`, `fallbackToConsole`. |
+| `updateConfig(options)` | `Promise<void>` | does not reject | `level`, `console`, `errorHandling`, `format` apply in place; `file` and `async` rebuild the file writer. `name`, `transports`, `context`, `flushOnExit` are ignored. |
+| `on(type, handler)` / `off(type, handler)` | `void` | never | Types: `levelChange`, `fileWriteError`, `error`, `drop`. A throwing handler is isolated and logged to stderr. |
+| `flush()` | `Promise<void>` | does not reject | Drains the async queue and calls `transport.flush()`; the instance stays usable. |
+| `close()` | `Promise<void>` | does not reject | Flushes, releases the file descriptor, closes transports. Final: later log calls return immediately. |
+| `handleProcessSignals(signals?, timeoutMs?)` | `() => void` (uninstall) | never | Defaults `['SIGINT', 'SIGTERM']` and `1000` ms. Closes on the signal, then re-raises the same signal so the default exit behavior is preserved. |
+| `getQueueStatus()` | `{ size, isWriting, degraded, dropped }` | never | All zeros when `async.enabled` is not set. |
+| `init()` | `void` | never | Creates the directory and locates today's shard eagerly. |
 
-| Concurrency Level | QPS    | queueSize  | batchSize | flushInterval | overflowStrategy |
-| ----------------- | ------ | ---------- | --------- | ------------- | ---------------- |
-| Low               | < 1k   | 1000-2000  | 50-100    | 1000-2000     | drop             |
-| Medium-High       | 1k-10k | **5000**   | **200**   | **500**       | **block**        |
-| High              | > 10k  | 8000-10000 | 300-500   | 100-300       | block            |
+```ts
+import { Logger } from '@chaeco/logger'
 
-**Field Descriptions**:
+const log = new Logger({ name: 'api', file: { path: './logs' }, async: { enabled: true } })
 
-- `queueSize`: Maximum buffered messages in memory before applying `overflowStrategy`
-- `batchSize`: Number of messages per disk write (higher = better I/O throughput)
-- `flushInterval`: Max wait time before triggering a write (milliseconds)
-- `overflowStrategy`: Behavior when queue is full
-  - `drop`: Discard new messages (fastest, but may lose logs)
-  - `block`: Wait for the queue to drain, with backoff + circuit breaker (recommended)
+const db = log.child('db')
+db.info('connected', { pool: 10 }) // emitted with name "api:db"
 
-> In 1.1.0 `block` is bounded: `failureThreshold` (default 10 consecutive failures),
-> `backoffBase` / `backoffMax`, and `blockTimeout` (default 5000 ms per message).
-> When the disk is unwritable the queue degrades to dropping instead of spinning the
-> event loop. Watch `getQueueStatus()` for `degraded` / `dropped`.
+log.runWithContext({ requestId: 'req-1' }, () => log.info('handled', { status: 200 }))
 
-#### File Retention Semantics
+log.on('fileWriteError', (event) => console.error('write failed:', event.error?.message))
+log.getQueueStatus() // { size: 0, isWriting: false, degraded: false, dropped: 0 }
 
-- `maxFiles` is a hard cap on physical files (`.log` + `.log.gz`) under the same `path + filename` scope.
-- When `compress: true`, old same-day shards are merged into one daily `.log.gz`, then count-based pruning runs.
-- Count pruning prioritizes newer dates and newer shards; the current active file is preserved.
-
-#### Process Boundary
-
-- In a single process, parent logger and `child()` loggers share one file writer.
-- Multi-process writes (different Node processes writing to the same `path + filename`) are **not guaranteed** to be lossless or strictly ordered.
-- For clustered/process-manager deployments, use unique `filename` per process (or include PID) and aggregate upstream.
-
-### Child Logger
-
-```typescript
-const dbLogger = logger.child('db')
-dbLogger.info('Connected') // logged as [api-service:db]
-
-const reqLogger = logger.child('request')
-reqLogger.warn('Slow response', { duration: 3200 })
+await log.close()
 ```
 
-> Child loggers share the same file output pipeline with the parent logger in the same process.
+### `createLogger(options?) => Logger`
 
-### Event Hooks
+| Param | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `options` | `LoggerOptions` | no | `{}` | Passed straight to the `Logger` constructor. |
 
-```typescript
-logger.on('levelChange', (e) => {
-  console.log(`Level changed: ${e.data.oldLevel} → ${e.data.newLevel}`)
-})
+**Returns** `Logger` — identical to `new Logger(options)`.
 
-logger.on('fileWriteError', (e) => {
-  // trigger external alert (e.g. Sentry, PagerDuty)
-  console.error('Log write failed:', e.error?.message)
-})
+**Throws** — same as the constructor: never.
+
+```ts
+import { createLogger } from '@chaeco/logger'
+
+const log = createLogger({ name: 'worker', level: 'warn' })
+log.warn('queue depth high', { depth: 812 })
+await log.close()
 ```
 
-### Lifecycle
+### `logger`
 
-```typescript
-await logger.flush() // drain the async queue, keep the instance usable
-await logger.close() // drain + close file handles + close transports
+Pre-configured with `name: 'app'`, `level: 'info'`, `file: { enabled: true, path: './logs', maxSize: 10485760, maxFiles: 30 }` and `console: { enabled: true, timestamp: true }`; it takes no parameters and throws nothing.
 
-// Async mode also registers a process 'exit' hook, so buffered lines are not
-// lost on a normal shutdown. process.exit() / kill -9 are still unrecoverable.
-process.on('SIGTERM', async () => {
-  await logger.close()
-  process.exit(0)
-})
+```ts
+import { logger } from '@chaeco/logger'
+
+logger.info('script started') // writes ./logs/app-YYYY-MM-DD.log and one console line
 ```
 
-### Redaction
+Because it is a shared singleton, two modules cannot configure it independently; use `createLogger()` for anything beyond a script.
 
-```typescript
-const logger = new Logger({
-  format: {
-    redact: ['req.headers.authorization', 'user.pwd', '*.token'],
-  },
-})
+### Types
 
-logger.info('login', { user: { pwd: 'hunter2', name: 'alice' } })
-// → {"user":{"pwd":"[REDACTED]","name":"alice"}}
-```
-
-`*` matches any single level (array indices included). The input object is never mutated.
-
-### Request Context
-
-```typescript
-logger.runWithContext({ requestId: req.id }, () => handle(req))
-// every log inside handle() carries context.requestId
-```
-
-### Custom Transports
-
-```typescript
-const sentry: Transport = {
-  write(entry, format) {
-    if (entry.level === 'error') Sentry.captureMessage(format.plain())
-  },
-}
-
-const logger = new Logger({ transports: [sentry] })
-```
-
-Transports receive the raw `LogEntry`; `format.plain()` / `format.console()` are lazy,
-so you only pay for formatting if you ask for it.
-
-### pm2 / Cluster
-
-Nothing to configure — when `pm_id` (pm2), `NODE_APP_INSTANCE`, or `NODE_UNIQUE_ID` (cluster)
-is present, the filename is split per process automatically:
-
-```
-logs/app-pm0-2026-12-11.log
-logs/app-pm1-2026-12-11.log
-```
-
-Each process only rotates and prunes its own files. `maxFiles` is therefore **per process**
-(3 workers × `maxFiles: 7` = up to 21 files).
-
-```typescript
-// pm2 reload sends SIGINT; without a handler the async queue is lost.
-log.handleProcessSignals(['SIGINT', 'SIGTERM'], 800)
-```
-
-> Sharing one filename across processes (`splitByProcess: false`) is not supported:
-> rotation collides (shards reach 2× `maxSize`) and processes delete each other's files.
-
-### Avoiding Wasted Work
-
-```typescript
-if (logger.levelEnabled('debug')) {
-  logger.debug('snapshot', buildExpensiveSnapshot())
-}
-```
-
-## Upgrading from 1.0.x
-
-Four defaults changed in 1.1.0 — most projects need no code changes, but check these:
-
-| Changed | What to do |
+| Type | Shape |
 |---|---|
-| `format.includeStack` is now `false` | add `format: { includeStack: true }` if you rely on `(file:line)` |
-| `console.colors` follows TTY | pass `colors: true` to force |
-| `format.json` also applies to the console | split loggers or disable console for JSON output |
-| Node.js `>= 18` | upgrade |
+| `LogLevel` | `'debug' \| 'info' \| 'warn' \| 'error' \| 'silent'` |
+| `LoggerOptions` | `level`, `file`, `console`, `name`, `format`, `async`, `errorHandling`, `transports`, `context`, `flushOnExit` |
+| `FileOptions` | `enabled`, `path`, `maxSize`, `maxFiles`, `filename`, `maxAge`, `compress`, `retryCount`, `retryDelay`, `splitByProcess` |
+| `ConsoleOptions` | `enabled`, `colors`, `timestamp` |
+| `FormatOptions` | `enabled`, `timestampFormat`, `formatter`, `includeStack`, `includeName`, `json`, `jsonIndent`, `redact`, `maxMessageLength` |
+| `AsyncWriteOptions` | `enabled`, `queueSize`, `batchSize`, `flushInterval`, `overflowStrategy`, `failureThreshold`, `backoffBase`, `backoffMax`, `blockTimeout` |
+| `ErrorHandlingOptions` | `silent`, `onError`, `fallbackToConsole` |
+| `LogEntry` | `level`, `message`, `timestamp`, `name?`, `file?`, `line?`, `data?`, `context?` |
+| `LoggerEventType` | `'error' \| 'fileWriteError' \| 'levelChange' \| 'drop'` |
+| `LoggerEventHandler` | `(event: LoggerEvent) => void` |
+| `LoggerEvent` | `type`, `message`, `timestamp`, `error?`, `data?` |
+| `Transport` | `name?`, `write(entry, format)`, `flush?()`, `close?()` |
+| `TransportFormat` | `plain(): string`, `console(): string` |
 
-**pm2 / cluster users:** filenames now include the process (`app-pm0-2026-12-11.log`) so workers
-stop pruning each other's files. Update log collection patterns and remember `maxFiles` is
-**per process**.
+Every option with its default and semantics: [docs/reference.md](docs/reference.md).
+
+## Behavior
+
+### Log call shapes
+
+| Call | `entry.message` | `entry.data` |
+|---|---|---|
+| `log.info()` | `''` | `undefined` |
+| `log.info('text')` | `'text'` | `undefined` |
+| `log.info('text', value)` | `'text'` | `value` |
+| `log.info('text', a, b)` | `'text'` | `[a, b]` |
+| `log.error(error)` | `error.message` | `{ error: { message, name, stack } }` |
+| `log.info(obj)` | `''` | `obj` |
+| `log.info(a, b)` | `''` | `[a, b]` |
+
+Consequence worth remembering: an `Error` passed as the **second** argument lands in `data` and serializes to `{}`, because `JSON.stringify` sees no enumerable own properties on an `Error`. Pass the error first (`log.error(err)`) to capture `message`, `name` and `stack`.
+
+### Level filtering
+
+Priority order, lowest to highest: `debug` 0, `info` 1, `warn` 2, `error` 3, `silent` 999. A call is emitted when `priority(call level) >= priority(configured level)`.
+
+1. `level: 'warn'` emits `warn` and `error` only.
+2. `level: 'silent'` (999) suppresses `debug`, `info`, `warn` and `error`.
+3. An unknown level string is never emitted (`priority === undefined`), so runtime garbage cannot slip through as `NaN` comparisons.
+4. `log('silent', ...)` is not filtered when the configured level is also `silent`; it is written with `level: 'silent'` because the comparison is `>=`.
+
+### Sink order and output
+
+A call that passes the level filter and has at least one sink runs, in this order: create `LogEntry` (context, redaction, optional caller info) → console → file → transports.
+
+| Sink | Enabled by | Format used | Skipped when |
+|---|---|---|---|
+| console | `console.enabled` (default `true`) | `error` → `console.error`, `warn` → `console.warn`, others → `console.log` | disabled |
+| file | `file.enabled` (default `true`) and a `FileManager` exists | plain text, always timestamped, or JSON | disabled, or no writer |
+| transports | non-empty `transports` array | `format.plain()` / `format.console()`, lazily | empty array |
+
+If no sink is available the entry is never formatted. A transport that throws or rejects is reported and does not affect other sinks.
+
+### Console colors
+
+`console.colors` unset means auto-detection, resolved once at construction: a non-empty `NO_COLOR` disables colors, a non-empty `FORCE_COLOR` other than `0` forces them, otherwise colors follow `process.stdout.isTTY`. Empty-string values are ignored. `colors: true` always colors and `colors: false` never does, regardless of TTY. JSON mode never colors, because ANSI escapes would break parsing.
+
+### File rotation and gzip
+
+1. Every write first checks the local date; a date change re-initializes the writer on the new day's file and runs cleanup.
+2. The next write is compared against `maxSize`: when the file already holds content and `currentSize + bytes > maxSize`, a new shard is opened **before** writing. A single line larger than `maxSize` still goes to a fresh file, so a file can exceed `maxSize` by at most one line.
+3. Shard names are `{filename}-{YYYY-MM-DD}.log`, then `{filename}-{YYYY-MM-DD}.1.log`, `.2.log`, and so on; the starting index is the highest existing shard for that day, found with one `readdir`.
+4. Async batches are split at the same boundary by `writeBatch()`, so one batch cannot overrun `maxSize` by its own length.
+5. gzip runs during cleanup, which happens on init, on rotation and on the date roll — never on a timer and never for today's files. For every past date that has managed `.log` shards, the shards are streamed in index order into `{filename}-{date}.log.gz` (existing archive merged first, written to `.log.gz.tmp`, then `rename`d into place), and the original shards are deleted only after the rename succeeds.
+6. Count-based pruning runs right after compression; without `compress` it runs directly during cleanup.
+
+### Retention
+
+| Setting | Semantics |
+|---|---|
+| `maxAge` (default `30` days) | Managed files whose date (from the filename, or `mtime` for legacy `{filename}.log`) is older than `maxAge` days are deleted at cleanup. |
+| `maxFiles` (default `30`) | Cap on managed physical files in `path` (`.log` and `.log.gz`), current file included. A slot is reserved when the current file does not exist yet, so the total never exceeds `maxFiles`. |
+| current file | Never deleted by `maxAge` or `maxFiles`. |
+
+"Managed" means the filename matches this writer's prefix and the full `{YYYY-MM-DD}[.n].log[.gz]` structure, so `app` never prunes another process's `app-pm1-…` files.
+
+### Async queue: flush, overflow, circuit breaker
+
+`async.enabled` defaults to `false`; without it each line is written synchronously through the persistent file descriptor.
+
+| Trigger | When |
+|---|---|
+| batch flush | queue length reaches `batchSize` (default `200`) |
+| timer flush | every `flushInterval` ms (default `500`), timer is `unref`ed and skips empty or stopping queues |
+| overflow flush | while the queue is full and `block` is waiting, a non-writing queue is flushed |
+
+Overflow behavior when `queue.length >= queueSize` (default `5000`):
+
+1. `overflowStrategy: 'drop'` — the new line is discarded and counted in `dropped`.
+2. `overflowStrategy: 'block'` (default) — wait until there is room: sleep 10 ms while a write is in flight, otherwise try a flush and sleep the backoff delay when it failed.
+3. `block` is bounded by `blockTimeout` (default `5000` ms) per line; past the deadline the line is discarded.
+4. When the breaker is open (`degraded`), new lines are discarded immediately without waiting.
+
+Failure handling:
+
+1. A failed flush puts the batch back at the head of the queue, so ordering is preserved.
+2. `consecutiveFailures` increments; the failure is reported on the first failure and then every 100th.
+3. At `failureThreshold` (default `10`) consecutive failures the breaker opens: `degraded` becomes `true` and new lines are dropped without retrying.
+4. The timer keeps probing at `flushInterval`; one successful flush resets `consecutiveFailures` to `0` and closes the breaker.
+5. Backoff delay is `min(backoffBase * 2^(failures-1), backoffMax)`, defaults `50` ms base and `2000` ms cap.
+6. `dropped` counts every discard (drop strategy, open breaker, `blockTimeout` expiry). The `drop` event fires on the first drop and then every 1000th; the payload is `{ dropped: total }`.
+
+`close()` stops the timer, refuses new lines, and flushes until the queue is empty with a bounded attempt count; leftovers are reported as `<n> unwritten messages were discarded on shutdown` with context `async_queue_stop`.
+
+### Exit and signal flushing
+
+1. With `async.enabled`, `flushOnExit` (default `true`) and a FileManager owned by this instance, a single `process.once('exit')` hook is installed per process; it drains the queue synchronously and writes without retries.
+2. `flushOnExit: false`, `close()`, or a child logger removes that instance from the flush set.
+3. Explicit `process.exit()` and uncaught exceptions still emit `exit`, so the queue is flushed before the process ends. The real gap is signals: `SIGINT` / `SIGTERM` / `SIGKILL` never run `exit` handlers.
+4. For signals, call `handleProcessSignals()`: it removes its own listeners, races `close()` against `timeoutMs` (default `1000`), then re-raises the signal so exit codes and pm2 behavior stay unchanged.
+
+### Redaction scope
+
+`format.redact` is applied in `createLogEntry`, once, before any sink, and it rewrites **only the `data` argument**. `message` and `context` (static `context` and `runWithContext` fields) are written verbatim.
+
+| Rule | Detail |
+|---|---|
+| Path syntax | Dot-separated segments, e.g. `user.pwd`, `req.headers.authorization`. |
+| Wildcard | `*` matches exactly one segment, array indices included (`cards.*.cvv`). |
+| Length | A pattern must have the same segment count as the path; `token` does not match `a.token`. |
+| Replacement | The matched value becomes `[REDACTED]`. |
+| Mutation | The input object is never modified; a copy is produced. |
+| Cost | Zero copies when `redact` is unset. |
+| Guards | Depth beyond 20 becomes `[Truncated: depth]`; a real cycle becomes `[Circular]`; `Error` values become `{ name, message, stack }`; `Date` values are kept. |
+
+### Request context
+
+1. `runWithContext(fields, fn)` stores fields in an `AsyncLocalStorage` store scoped to `fn`, so anything logged inside — including in awaited continuations — carries them.
+2. `new Logger({ context })` supplies static fields.
+3. `getContext()` merges static first, dynamic second; the same merge produces `entry.context`, so a dynamic key shadows a static key.
+4. Context appears as the `context` field in JSON output and as a trailing serialized object in plain text; it is not redacted.
+
+### Multi-process filenames
+
+| Configuration | Behavior |
+|---|---|
+| `splitByProcess` unset (default) | When `pm_id`, `NODE_APP_INSTANCE`, `NODE_UNIQUE_ID` or `LOGGER_PROCESS_ID` is set, the filename gets a `-pm0` / `-pm1` / `-w0` / `-<value>` suffix. |
+| `splitByProcess: true` | Same detection, forced on — but the suffix only appears when one of those variables is present. |
+| `splitByProcess: false` | No suffix; every process writes the same filenames. |
+
+Each process then rotates, compresses and prunes only its own files, so `maxFiles` is a per-process budget (3 workers × `maxFiles: 7` = up to 21 files). Sharing a filename set is unsupported: writers keep their own `currentFileSize`, shards can reach twice `maxSize`, and pruning deletes files another process is still writing. Environment values are sanitized to `[A-Za-z0-9_-]`.
+
+### Child loggers
+
+`child(name)` copies `level`, `console`, `format`, `errorHandling`, `transports` and static `context`, sets the name to `parent:child`, and shares the parent `FileManager`, event handler list and caller-info cache. Per-instance state that is *not* inherited: `flushOnExit` is forced to `false` for the child (the parent's exit hook flushes the shared queue), and `updateConfig({ file })` on a child is ignored with a stderr warning because the writer belongs to the parent.
+
+### Timestamps and JSON
+
+1. `entry.timestamp` is always produced as `YYYY-MM-DD HH:mm:ss.SSS`.
+2. `format.timestampFormat` re-renders that string for plain-text output (file and non-JSON console). Tokens: `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss`, `SSS`; each may appear more than once. JSON output always keeps the raw `YYYY-MM-DD HH:mm:ss.SSS` value.
+3. `console.timestamp` only affects non-JSON console output; the file format is always timestamped.
+4. `format.json` applies to console and file alike, so a JSON logger has one structure on both; ANSI colors are never added in JSON mode.
+5. `format.maxMessageLength` truncates `message` and the serialized `data` with a `…(+N chars)` marker, so truncated results are slightly longer than the limit. In JSON mode the `data` field is replaced by that truncated string, which keeps the line parseable.
+6. `format.includeStack` (default `false`) parses the call site into `entry.file` / `entry.line`, filtered of internal frames and cached per unique short stack (max 1000 entries). It costs a stack capture per line — measured about 5 to 7 times slower in [docs/performance.md](docs/performance.md).
+
+## Errors
+
+No exception escapes the library: internal failures are reported to `errorHandling.onError(error, context)` and to `error` / `fileWriteError` events. With the default `errorHandling.silent: true` nothing is printed to stderr; `silent: false` prints `[Logger] <context>: <message>`, and `fallbackToConsole: true` additionally reprints the failed entry.
+
+| Code / message | When it is raised | How to handle |
+|---|---|---|
+| `Failed to create log directory "<path>"` — underlying `fs` error | `mkdir` failed on init | Init aborts; writes are skipped for 1 s, then a fresh init attempt is made. Fix the permissions or `path`. |
+| `Failed to initialize FileManager` — underlying error | `init()` threw | Same as above; the error is kept on the instance. |
+| `Failed to initialize current file` — underlying error | `readdir` / `stat` of today's shard failed | Writes are skipped until the next init attempt succeeds. |
+| `file_write_after_retries` — last write error | every `retryCount + 1` attempt failed inside the writer | The descriptor is reopened between attempts; the failure is reported once and rethrown to `Logger.handleWriteError`. |
+| `file_write` — write error or already-thrown writer error | a file write failed for one entry | `fileWriteError` and `error` events fire; optional console fallback. Console and transports still get the entry. |
+| `file_write_sync` — write error | the exit hook could not write | No retry at exit; the line is lost. |
+| `async_queue_flush` — write error | a batch flush failed | Batch is re-queued at the head, backoff applies, breaker opens at `failureThreshold`. |
+| `async_queue_stop` — `<n> unwritten messages were discarded on shutdown` | `close()` finished with a non-empty queue | Lines are lost; raise `flushInterval` or lower `batchSize` if this recurs. |
+| `transport_write` — thrown value | a `Transport.write()` threw or rejected | The transport is skipped for that entry, others continue. |
+| `transport_flush` — thrown value | a `Transport.flush()` threw | Reported, `flush()` continues. |
+| `transport_close` — thrown value | a `Transport.close()` threw | Reported, `close()` continues. |
+
+Three failures bypass `errorHandling` and use `console` directly: a child logger reconfigured with `file` options, a failed `FileManager.close()` during `updateConfig`, and an exception thrown by a user event handler or `onError` callback. They are printed with `console.warn` / `console.error` so they cannot be hidden by `silent: true`.
+
+## Compatibility
+
+| Item | Value | Notes |
+|---|---|---|
+| Runtime | Node.js `>= 18` | No browser, Deno, Bun-specific or edge-runtime build is published. |
+| Module formats | ESM `dist/index.mjs` (`import`), CommonJS `dist/index.js` (`require`), typings `dist/index.d.ts` | Both builds ship in the package; no extra build step. |
+| `exports` map | `.` → `types` / `import` / `require`; `./package.json` | No other deep import path is exposed. |
+| Runtime dependencies | none | Imports only the Node builtins `fs`, `path`, `zlib`, `util`, `async_hooks`. |
+| Types | bundled | No `@types/chaeco__logger` package needed. |
+| Readiness | no top-level side effects | Importing does not touch the filesystem. |
+| Peer tooling | Node.js process signals (`handleProcessSignals`), pm2 `pm_id`, cluster `NODE_UNIQUE_ID` | Backs process-scoped filenames and graceful flushing. |
+
+Browser bundlers reject the package on purpose: `fs`, `zlib` and `async_hooks` have no browser equivalent, and there is no in-memory-only fallback.
+
+### Upgrading
+
+Four defaults changed in 1.1.0; most projects need no code change, but check each:
+
+- `format.includeStack` is now `false` — add `format: { includeStack: true }` if you rely on `(file:line)`.
+- `console.colors` follows TTY — pass `colors: true` to force.
+- `format.json` also applies to the console — split loggers or disable console for JSON output.
+- Node.js `>= 18` — upgrade the runtime.
+
+pm2 / cluster users: filenames now include the process (`app-pm0-2026-12-11.log`), so workers stop pruning each other's files. Update log collection patterns, and remember `maxFiles` is per process.
 
 Full guide with before/after snippets: [docs/migration-1.1.md](docs/migration-1.1.md).
 
-## Documentation
+## Docs
 
-| 文档 | 内容 |
-|------|------|
-| [Configuration Reference](docs/reference.md) | **所有选项与默认值的唯一权威表**（含 9 条不变量） |
-| [Examples](docs/examples.md) | 逐项用法：脱敏、上下文、transport、生命周期 |
-| [Performance](docs/performance.md) | 实测数字与优化开关（`npm run bench` 可复现） |
-| [Production](docs/production.md) | 按 QPS 的推荐配置、熔断参数、监控接入 |
-| [Architecture](docs/architecture.mmd) | 类图（Logger / FileManager / AsyncQueue / Transport） |
-| [Layers](docs/layers.mmd) | 分层结构 |
-| [Log Flow](docs/log-flow.mmd) | 一条日志从调用到落盘的完整路径（含熔断分支） |
-| [Migration 1.0 → 1.1](docs/migration-1.1.md) | 升级检查清单与 before/after |
-| [Changelog](CHANGELOG.md) | 版本变更记录 |
+| File | Contents |
+|---|---|
+| [README.md](README.md) | This page: install, quick start, API, behavior, errors, compatibility. |
+| [README.zh-CN.md](README.zh-CN.md) | Simplified Chinese mirror of this page, section by section. |
+| [docs/reference.md](docs/reference.md) | Every option and its default, methods, events, and the 10 invariants. |
+| [docs/production.md](docs/production.md) | Per-QPS configuration, breaker parameters, monitoring wiring. |
+| [docs/examples.md](docs/examples.md) | One recipe per feature: redaction, context, transports, lifecycle. |
+| [docs/performance.md](docs/performance.md) | Measured numbers and the switches behind them (`npm run bench` reproduces). |
+| [docs/migration-1.1.md](docs/migration-1.1.md) | 1.0 → 1.1 upgrade checklist with before/after snippets. |
+| [AGENTS.md](AGENTS.md) | Repository map, commands, conventions, pitfalls for automated contributors. |
+| [CHANGELOG.md](CHANGELOG.md) | Release history. |
+| [llms.txt](llms.txt) | LLM-oriented index: quick facts, minimal example, per-export API lines, constraints. |
+| [llms-full.txt](llms-full.txt) | Every doc above concatenated by `npm run docs:llms`. |
 
-站点：[英文](https://chaeco.github.io/logger/en/) · [中文](https://chaeco.github.io/logger/)
+Diagrams: [architecture.mmd](docs/architecture.mmd) (classes), [layers.mmd](docs/layers.mmd) (folders), [log-flow.mmd](docs/log-flow.mmd) (one log call end to end).
 
-> 文档与代码的一致性由 `npm run docs:check` 校验（版本号 / Node 版本 / 测试数量 / 废弃说法 / 相对链接），CI 中会跑。
+Site: [English](https://chaeco.github.io/logger/en/) · [中文](https://chaeco.github.io/logger/)
+
+`npm run docs:check` verifies version, Node requirement, test count, retired claims, relative links, export coverage and the generated `llms-full.txt`; CI runs it on every push.
 
 ## License
 

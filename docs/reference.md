@@ -1,3 +1,9 @@
+---
+title: 配置参考
+summary: 全部选项（LoggerOptions / FileOptions / ConsoleOptions / FormatOptions / AsyncWriteOptions / ErrorHandlingOptions）的类型、默认值与语义，外加级别优先级、事件、方法表与 10 条不变量。
+tags: [reference, defaults, options, invariants]
+---
+
 # 配置参考（唯一权威）
 
 > 这份表是**所有默认值与语义的唯一出处**。README、website、其他 docs 若与本文冲突，以本文为准。
@@ -57,7 +63,7 @@
 | `json` | `false` | JSON 输出，**同时作用于控制台与文件** |
 | `jsonIndent` | `0` | JSON 缩进空格数 |
 | `redact` | `undefined` | 需脱敏的字段路径，`*` 匹配任意一层 |
-| `maxMessageLength` | `undefined` | 单条日志最大字符数，超出截断 |
+| `maxMessageLength` | `undefined` | 单条日志最大字符数，超出后截断并追加 `…(+N chars)` 标记，0 / 不设置表示不限制 |
 
 ### AsyncWriteOptions
 
