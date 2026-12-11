@@ -38,8 +38,10 @@ interface LoggerOptions {
     /** 静态上下文，会合并进每条日志的 context 字段 */
     context?: Record<string, unknown>;
     /**
-     * 是否在进程正常退出时同步刷新异步队列，默认为 true。
-     * 只对启用异步写入的 logger 生效；`process.exit()` 与异常退出无法拦截。
+     * 是否在进程退出时同步刷新异步队列，默认为 true。
+     * 只对启用异步写入的 logger 生效。`process.exit()` 与未捕获异常都会触发
+     * `exit` 事件，因此同样会刷盘；信号（SIGINT / SIGTERM / SIGKILL）不会执行
+     * `exit` 钩子，需要 `handleProcessSignals()` 才能保住最后一批日志。
      */
     flushOnExit?: boolean;
 }
