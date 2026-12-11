@@ -1,0 +1,48 @@
+flowchart TD
+    USER["调用方\nlogger.info('msg', data)"]
+
+    subgraph Logger["Logger（核心入口）"]
+        LEVEL{"shouldLog?\nlevelPriority"}
+        SINK{"还有输出通道吗\nhasAnySink?"}
+        PARSE["解析参数\nmessage / data"]
+        REDACT["redact\n按路径脱敏（配置了才做）"]
+        ENTRY["createLogEntry\ntimestamp · name · context"]
+        CALLER["CallerInfoHelper\n（仅 includeStack=true）"]
+    end
+
+    subgraph Sinks["输出通道"]
+        CONSOLE["writeToConsole\n彩色 / 无色 / JSON"]
+        FILE["writeToFile\nformatMessage → FileManager"]
+        TRANS["writeToTransports\n懒格式化 · 单个失败不影响其它"]
+    end
+
+    subgraph Writer["文件写入"]
+        QUEUE{"async.enabled?"}
+        AQ["AsyncQueue\n入队 · 满则 block/drop"]
+        FLUSH{"onFlush 成功?"}
+        BACKOFF["指数退避\n失败计数 +1"]
+        BREAK{"超过 failureThreshold?"}
+        DEGRADED["熔断：直接丢弃\n累积 dropped · 触发 drop 事件"]
+        NW["NodeWriter\n按 maxSize 切分 · 写常驻 fd"]
+    end
+
+    USER --> LEVEL
+    LEVEL -- 否 --> DROP1["丢弃（低于级别）"]
+    LEVEL -- 是 --> SINK
+    SINK -- 否 --> DROP1
+    SINK -- 是 --> PARSE
+    PARSE --> REDACT --> ENTRY
+    ENTRY -.-> CALLER
+    ENTRY --> CONSOLE
+    ENTRY --> FILE
+    ENTRY --> TRANS
+    FILE --> QUEUE
+    QUEUE -- 否 --> NW
+    QUEUE -- 是 --> AQ
+    AQ --> FLUSH
+    FLUSH -- 成功 --> NW
+    FLUSH -- 失败 --> BACKOFF
+    BACKOFF --> BREAK
+    BREAK -- 否 --> AQ
+    BREAK -- 是 --> DEGRADED
+    DEGRADED -. 定时器低频探测 .-> FLUSH

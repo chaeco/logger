@@ -178,6 +178,23 @@ code, pre {
 
 .nav__cta { font-size: 0.9rem; padding: 9px 18px; }
 
+.nav__lang {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-dim);
+  font-size: 0.86rem;
+  line-height: 1;
+  transition: color 0.2s, border-color 0.2s;
+}
+.nav__lang:hover {
+  color: var(--text);
+  border-color: var(--text-dim);
+  text-decoration: none;
+}
+
 /* ── 按钮 ──────────────────────────────────────────────────────────────── */
 
 .btn {
@@ -585,7 +602,13 @@ code, pre {
   border-radius: var(--radius-sm);
   padding: 4px;
   margin-bottom: 18px;
+  /* 窄屏下 4 个标签会挤成两行，改成横向滚动更整齐 */
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.demo__tabs::-webkit-scrollbar { display: none; }
+.demo__tab { flex: 0 0 auto; white-space: nowrap; }
 
 .demo__tab {
   border: 0;

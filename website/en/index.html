@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Logger — a production-grade logging library for Node.js</title>
+  <meta name="description" content="Logger: a production-grade Node.js logging library with file rotation, gzip compression, batched async writes, redaction, request context and 264 tests." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0f14'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='18' font-weight='700' fill='%2334d399' text-anchor='middle'%3E%25%3C/text%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../style.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <div class="backdrop" aria-hidden="true">
+    <div class="backdrop__grid"></div>
+    <div class="backdrop__glow"></div>
+  </div>
+
+  <header class="nav">
+    <div class="nav__inner">
+      <a class="brand" href="#top">
+        <span class="brand__mark" aria-hidden="true">%</span>
+        <span class="brand__name">logger</span>
+      </a>
+      <nav class="nav__links" aria-label="Page navigation">
+        <a href="#why">Why</a>
+        <a href="#features">Features</a>
+        <a href="#demo">Usage</a>
+        <a href="#queue">Async queue</a>
+        <a href="#changes">What’s new</a>
+        <a href="#install">Install</a>
+      </nav>
+      <a class="nav__lang" href="../index.html" hreflang="zh-CN" aria-label="中文版">中文</a>
+      <a class="btn btn--solid nav__cta" href="#install">Get started</a>
+    </div>
+  </header>
+
+  <main id="main">
+
+    <!-- ── Hero ───────────────────────────────────────────── -->
+    <section class="hero" id="top">
+      <div class="hero__inner">
+        <div class="hero__copy">
+          <p class="eyebrow reveal">Node.js · High performance · Production ready</p>
+          <h1 class="hero__title">
+            <span class="line"><span class="word">Logs that</span></span>
+            <span class="line"><span class="word accent">never drop a line</span></span>
+          </h1>
+          <p class="hero__lead reveal">File rotation, gzip compression, batched async writes, field redaction and request context — a production logging library for Node.js services. When the disk stops accepting writes, it trips a circuit breaker instead of freezing your service.</p>
+          <div class="hero__actions reveal">
+            <a class="btn btn--solid" href="#install">npm install @chaeco/logger</a>
+            <a class="btn btn--ghost" href="#demo">See usage ↓</a>
+          </div>
+        </div>
+
+        <div class="terminal reveal" aria-label="Logger demo terminal">
+          <div class="terminal__bar">
+            <span class="terminal__dot" aria-hidden="true"></span>
+            <span class="terminal__dot" aria-hidden="true"></span>
+            <span class="terminal__dot" aria-hidden="true"></span>
+            <span class="terminal__title">app.log — async queue</span>
+          </div>
+          <div class="terminal__body">
+            <pre class="terminal__code" id="terminalCode"><code></code></pre>
+            <div class="terminal__output" id="terminalOutput">
+              <div class="terminal__row"><span class="tok-comment">-- console output</span></div>
+              <div class="terminal__row tok-sql" id="termSql"></div>
+              <div class="terminal__row"><span class="tok-comment">-- file write</span></div>
+              <div class="terminal__row tok-param" id="termParams"></div>
+              <div class="terminal__row"><span class="tok-comment">-- result</span></div>
+              <div class="terminal__row terminal__result" id="termResult"></div>
+            </div>
+            <div class="terminal__caret" id="terminalCaret" aria-hidden="true">█</div>
+          </div>
+        </div>
+      </div>
+      <div class="hero__scroll-hint" aria-hidden="true">
+        <span>Scroll</span>
+        <span class="hero__scroll-line"></span>
+      </div>
+    </section>
+
+    <script type="application/json" id="terminalSteps">
+    [
+      {
+        "code": "logger.info('Application started')\nlogger.warn('Warning detected', { code: 4001 })\nlogger.error(new Error('Database connection failed'))",
+        "sql":    "[2026-12-11 12:00:00.123] [api-service] INFO   Application started",
+        "params": "→ logs/app.log (directory auto-created)",
+        "result": "3 written · 0 lost"
+      },
+      {
+        "code": "const dbLogger = logger.child('db')\ndbLogger.info('Connected')   // [api-service:db]",
+        "sql":    "[2026-12-11 12:00:00.200] [api-service:db] INFO   Connected",
+        "params": "shares one FileManager",
+        "result": "child logger · same-process writer"
+      },
+      {
+        "code": "logger.on('fileWriteError', (e) => { alert(e.error?.message) })\nawait logger.close()",
+        "sql":    "flush queue → close file handles",
+        "params": "call on SIGTERM",
+        "result": "buffered lines reach disk"
+      }
+    ]
+    </script>
+
+    <!-- ── key facts ─────────────────────────────────────────── -->
+    <section class="facts" aria-label="Logger key facts">
+      <div class="facts__inner">
+        <div class="fact">
+          <span class="fact__value" data-count="5">5</span>
+          <span class="fact__label">log levels (debug→error)</span>
+        </div>
+        <div class="fact">
+          <span class="fact__value" data-count="264">264</span>
+          <span class="fact__label">tests</span>
+        </div>
+        <div class="fact">
+          <span class="fact__value">10×+</span>
+          <span class="fact__label">sync write throughput (conservative)</span>
+        </div>
+        <div class="fact">
+          <span class="fact__value fact__value--mono">block</span>
+          <span class="fact__label">default overflow policy (with breaker)</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── why ─────────────────────────────────────────── -->
+    <section class="why section" id="why">
+      <div class="section__head">
+        <p class="eyebrow">Why Logger</p>
+        <h2 class="section__title">A logging library designed for production.</h2>
+        <p class="section__sub">No lost lines under load, no blocked event loop, rotation and compression out of the box.</p>
+      </div>
+      <div class="why__grid">
+        <article class="card reveal">
+          <div class="card__icon" aria-hidden="true">◷</div>
+          <h3 class="card__title">Rotation + compression</h3>
+          <p class="card__body">Size-based rotation, age/count cleanup, automatic gzip of old shards — the active file is never pruned.</p>
+          <pre class="card__code"><code><span class="tok-var">const</span> log = <span class="tok-var">new</span> Logger({
+  file: { path: <span class="tok-str">'./logs'</span>, maxSize: <span class="tok-num">10</span> * <span class="tok-num">1024</span> * <span class="tok-num">1024</span>,
+          maxFiles: <span class="tok-num">30</span>, maxAge: <span class="tok-num">30</span>, compress: <span class="tok-kw">true</span> },
+})</code></pre>
+        </article>
+        <article class="card reveal">
+          <div class="card__icon" aria-hidden="true">?</div>
+          <h3 class="card__title">Async queue</h3>
+          <p class="card__body">Batched writes + timed flush, <code>block</code> / <code>drop</code>  strategies. When the disk keeps failing it trips a breaker instead of spinning the event loop.</p>
+          <pre class="card__code"><code>async: {
+  enabled: <span class="tok-kw">true</span>, queueSize: <span class="tok-num">5000</span>,
+  batchSize: <span class="tok-num">200</span>, flushInterval: <span class="tok-num">500</span>,
+  overflowStrategy: <span class="tok-str">'block'</span>,
+}</code></pre>
+        </article>
+        <article class="card reveal">
+          <div class="card__icon" aria-hidden="true">!</div>
+          <h3 class="card__title">Redaction + request context</h3>
+          <p class="card__body">Mask passwords and tokens by path; <code>requestId</code>  attach request ids to every line via AsyncLocalStorage.</p>
+          <pre class="card__code"><code>format: { redact: [<span class="tok-str">'user.pwd'</span>, <span class="tok-str">'*.token'</span>] }
+
+logger.runWithContext({ requestId }, () => {
+  logger.info(<span class="tok-str">'query orders'</span>)  <span class="tok-comment">// context added automatically</span>
+})</code></pre>
+        </article>
+      </div>
+    </section>
+
+    <!-- ── features ───────────────────────────────────────────── -->
+    <section class="honest section" id="features">
+      <div class="section__head">
+        <p class="eyebrow">Feature overview</p>
+        <h2 class="section__title">Everything you need, nothing you don’t.</h2>
+        <p class="section__sub">Levels, hooks, child loggers, formatting — each one has a clear job.</p>
+      </div>
+      <div class="table-wrap reveal">
+        <table>
+          <thead>
+            <tr><th>Capability</th><th>What it does</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>Standard levels</code></td><td><code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code> / <code>silent</code></td></tr>
+            <tr><td><code>Call-site info</code></td><td>Optional file/line output (<code>includeStack</code>, off by default for performance)</td></tr>
+            <tr><td><code>Redaction</code></td><td><code>redact</code> Mask secrets by path, <code>*</code>  matches any level</td></tr>
+            <tr><td><code>Request context</code></td><td><code>runWithContext()</code> Automatic requestId / traceId</td></tr>
+            <tr><td><code>Custom sinks</code></td><td><code>transports</code> Sentry / Kafka transports, lazy formatting</td></tr>
+            <tr><td><code>File management</code></td><td>Size rotation, age/count cleanup, gzip</td></tr>
+            <tr><td><code>Async queue</code></td><td>Batched writes with <code>drop</code> / <code>block</code> policies, backoff and a breaker</td></tr>
+            <tr><td><code>Formatting</code></td><td>Plain / JSON / custom <code>formatter</code></td></tr>
+            <tr><td><code>Event hooks</code></td><td><code>levelChange</code>, <code>fileWriteError</code>  listeners</td></tr>
+            <tr><td><code>Child loggers</code></td><td><code>logger.child('module')</code> Inherit config, scope the name</td></tr>
+            <tr><td><code>Lifecycle</code></td><td><code>flush()</code>  flush only / <code>close()</code>  destroy; queue flushed on exit</td></tr>
+            <tr><td><code>Module formats</code></td><td>ESM + CJS builds with an <code>exports</code> map</td></tr>
+            <tr><td><code>pm2 / cluster</code></td><td>Automatic per-process filenames; each worker only rotates its own files</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── what changed in 1.1.0 ─────────────────────────────────────── -->
+    <section class="honest section" id="changes">
+      <div class="section__head">
+        <p class="eyebrow">v1.1.0</p>
+        <h2 class="section__title">Everything here fixes something that actually breaks.</h2>
+        <p class="section__sub">Same machine, same bundled benchmark script — reproducible: <code>npm run bench</code>.</p>
+      </div>
+      <div class="table-wrap reveal">
+        <table>
+          <thead>
+            <tr><th>Change</th><th>Before</th><th>Now</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>block</code> policy</td><td>unbounded spin when the disk fails; service freezes</td><td>backoff + breaker + wait cap, degrades to dropping and reports</td></tr>
+            <tr><td>Sync writes</td><td>open / write / close per line</td><td>Persistent file handle, <strong>an order of magnitude faster</strong> (more on Windows)</td></tr>
+            <tr><td>Default config</td><td>caller stack parsed by default</td><td><code>includeStack</code> off by default; default config  <strong>≈4–5×</strong></td></tr>
+            <tr><td>Batched writes</td><td><code>maxSize: 2000</code> produced 67 KB files</td><td>split at boundaries, max 1.9 KB</td></tr>
+            <tr><td>Cycle detection</td><td>a shared object became <code>"[Circular]"</code></td><td>only real cycles are marked — no more data loss</td></tr>
+            <tr><td>Compliance</td><td>secrets written to disk verbatim</td><td><code>redact</code> masked by path</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── usage demo ───────────────────────────────────────── -->
+    <section class="demo section" id="demo">
+      <div class="section__head">
+        <p class="eyebrow">Usage</p>
+        <h2 class="section__title">From the default instance to a full config.</h2>
+        <p class="section__sub">Use the default  <code>logger</code>, or  <code>new Logger()</code>  for full control.</p>
+      </div>
+
+      <div class="demo__tabs" role="tablist" aria-label="Usage examples">
+        <button class="demo__tab is-active" role="tab" aria-selected="true" aria-controls="tab-basic" data-tab="basic">Quick start</button>
+        <button class="demo__tab" role="tab" aria-selected="false" aria-controls="tab-config" data-tab="config">Full config</button>
+        <button class="demo__tab" role="tab" aria-selected="false" aria-controls="tab-lifecycle" data-tab="lifecycle">Lifecycle</button>
+        <button class="demo__tab" role="tab" aria-selected="false" aria-controls="tab-context" data-tab="context">Context & redaction</button>
+      </div>
+
+      <div class="demo__panel is-active" id="tab-basic" role="tabpanel" data-panel="basic">
+        <pre class="demo__code"><code><span class="tok-var">import</span> { logger } <span class="tok-var">from</span> <span class="tok-str">'@chaeco/logger'</span>;
+
+<span class="tok-comment">// directory is created on first write</span>
+logger.info(<span class="tok-str">'Application started'</span>);
+logger.warn(<span class="tok-str">'Warning detected'</span>, { code: <span class="tok-num">4001</span> });
+logger.error(<span class="tok-var">new</span> Error(<span class="tok-str">'Database connection failed'</span>));
+
+logger.setLevel(<span class="tok-str">'silent'</span>);  <span class="tok-comment">// silence everything</span></code></pre>
+      </div>
+
+      <div class="demo__panel" id="tab-config" role="tabpanel" data-panel="config">
+        <pre class="demo__code"><code><span class="tok-var">import</span> { Logger } <span class="tok-var">from</span> <span class="tok-str">'@chaeco/logger'</span>;
+
+<span class="tok-var">const</span> logger = <span class="tok-var">new</span> Logger({
+  level: <span class="tok-str">'info'</span>,
+  name: <span class="tok-str">'api-service'</span>,
+  file: {
+    path: <span class="tok-str">'./logs'</span>, maxSize: <span class="tok-num">10</span> * <span class="tok-num">1024</span> * <span class="tok-num">1024</span>,
+    maxFiles: <span class="tok-num">30</span>, maxAge: <span class="tok-num">30</span>, compress: <span class="tok-kw">true</span>,
+  },
+  console: { enabled: <span class="tok-kw">true</span>, colors: <span class="tok-kw">true</span>, timestamp: <span class="tok-kw">true</span> },
+  async: { enabled: <span class="tok-kw">true</span>, queueSize: <span class="tok-num">5000</span>,
+           batchSize: <span class="tok-num">200</span>, flushInterval: <span class="tok-num">500</span>,
+           overflowStrategy: <span class="tok-str">'block'</span> },
+  format: {
+    json: <span class="tok-kw">true</span>, jsonIndent: <span class="tok-num">0</span>,
+    includeStack: <span class="tok-kw">false</span>,              <span class="tok-comment">// off by default; enabling costs ~5-7x</span>
+    redact: [<span class="tok-str">'req.headers.authorization'</span>, <span class="tok-str">'user.pwd'</span>],
+    maxMessageLength: <span class="tok-num">8192</span>,
+  },
+});</code></pre>
+      </div>
+
+      <div class="demo__panel" id="tab-lifecycle" role="tabpanel" data-panel="lifecycle">
+        <pre class="demo__code"><code><span class="tok-comment">// graceful shutdown: flush + close (must await)</span>
+process.on(<span class="tok-str">'SIGTERM'</span>, <span class="tok-var">async</span> () =&gt; {
+  <span class="tok-var">await</span> logger.close();
+  process.exit(<span class="tok-num">0</span>);
+});
+
+<span class="tok-comment">// event hooks</span>
+logger.on(<span class="tok-str">'levelChange'</span>, (e) =&gt; {
+  console.log(<span class="tok-str">`Level: ${e.data.oldLevel} → ${e.data.newLevel}`</span>);
+});
+
+<span class="tok-comment">// child logger</span>
+<span class="tok-var">const</span> dbLogger = logger.child(<span class="tok-str">'db'</span>);
+dbLogger.info(<span class="tok-str">'Connected'</span>);  <span class="tok-comment">// [api-service:db]</span></code></pre>
+      </div>
+
+      <div class="demo__panel" id="tab-context" role="tabpanel" data-panel="context">
+        <pre class="demo__code"><code><span class="tok-comment">// per-request context; no need to thread requestId by hand</span>
+app.use((req, res, next) =&gt;
+  logger.runWithContext({ requestId: req.id }, next)
+);
+
+<span class="tok-comment">// sensitive fields are replaced before any sink sees them</span>
+logger.info(<span class="tok-str">'login'</span>, { user: { name: <span class="tok-str">'alice'</span>, pwd: <span class="tok-str">'hunter2'</span> } });
+<span class="tok-comment">// {"user":{"name":"alice","pwd":"[REDACTED]"},"context":{"requestId":"req-9f3a"}}</span>
+
+<span class="tok-comment">// need Sentry / Kafka? add a transport</span>
+<span class="tok-var">const</span> sentry: Transport = {
+  write: (entry, format) =&gt; {
+    <span class="tok-var">if</span> (entry.level === <span class="tok-str">'error'</span>) Sentry.captureMessage(format.plain());
+  },
+};</code></pre>
+      </div>
+    </section>
+
+    <!-- ── async queue reference ───────────────────────────────────── -->
+    <section class="honest section" id="queue">
+      <div class="section__head">
+        <p class="eyebrow">Async queue</p>
+        <h2 class="section__title">Pick parameters by QPS.</h2>
+        <p class="section__sub">Recommended settings per concurrency level; audit/payment workloads should keep <code>block</code>; throughput-first services use <code>drop</code>. </p>
+      </div>
+      <div class="table-wrap reveal">
+        <table>
+          <thead>
+            <tr><th>Level</th><th>QPS</th><th>queueSize</th><th>batchSize</th><th>Policy</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Low</td><td>&lt; 1k</td><td>1000-2000</td><td>50-100</td><td><code>drop</code></td></tr>
+            <tr><td>Medium</td><td>1k-10k</td><td>5000</td><td>200</td><td><code>block</code></td></tr>
+            <tr><td>High</td><td>&gt; 10k</td><td>8000-10000</td><td>300-500</td><td><code>drop</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- ── install / CTA ─────────────────────────────────────── -->
+    <section class="cta section" id="install">
+      <div class="cta__box">
+        <p class="eyebrow">Get started</p>
+        <h2 class="cta__title">Production logging, out of the box.</h2>
+        <pre class="cta__cmd"><code>$ npm install @chaeco/logger</code><span class="cta__cursor" aria-hidden="true"></span></pre>
+        <p class="cta__note">v1.1.0 · Node.js ≥ 18 · TypeScript · MIT</p>
+        <div class="cta__actions">
+          <a class="btn btn--solid" href="https://github.com/chaeco/logger" target="_blank" rel="noopener">GitHub →</a>
+          <a class="btn btn--ghost" href="https://github.com/chaeco/logger#readme" target="_blank" rel="noopener">Read the docs</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer__inner">
+      <span class="brand"><span class="brand__mark" aria-hidden="true">%</span> logger</span>
+      <p>No dropped lines · Rotation & compression · Batched async</p>
+      <p class="footer__meta">MIT License · @chaeco/logger</p>
+    </div>
+  </footer>
+
+  <script src="../app.js"></script>
+</body>
+</html>

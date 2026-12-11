@@ -1,15 +1,19 @@
 {
   "$schema": "https://typedoc.org/schema.json",
-  "entryPoints": ["src/index.ts"],
-  "out": "docs",
+  "entryPoints": [
+    "src/index.ts"
+  ],
+  "out": "docs/api",
   "plugin": [],
-  "excludePrivate": false,
-  "excludeProtected": false,
+  "excludePrivate": true,
+  "excludeProtected": true,
   "excludeExternals": true,
   "readme": "README.md",
   "name": "@chaeco/logger",
   "includeVersion": true,
-  "sort": ["source-order"],
+  "sort": [
+    "source-order"
+  ],
   "visibilityFilters": {
     "protected": true,
     "private": true,
@@ -21,5 +25,6 @@
   "navigation": {
     "includeCategories": true,
     "includeGroups": true
-  }
+  },
+  "excludeInternal": true
 }

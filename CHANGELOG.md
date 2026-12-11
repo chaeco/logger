@@ -2,6 +2,72 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.1.0] - 2026-12-11
+
+聚焦「生产可用性」：修复一个会导致服务假死的问题、一批性能问题，并补齐脱敏 / 上下文 / 自定义输出。
+
+### Fixed
+
+- **`overflowStrategy: 'block'` 可能饿死事件循环** — 磁盘写不进去且队列已满时，
+  `enqueue()` 会无限重试。实测 8 秒内触发 26 万次刷新、定时器完全无法执行，进程假死。
+  现在引入指数退避 + 熔断（`failureThreshold`）+ 单条等待上限（`blockTimeout`），
+  并在磁盘恢复后自动解除熔断。
+- **同步写入性能** — `fs.appendFileSync` 每条日志都 open/write/close，
+  改为常驻文件描述符 + `writeSync`。同一基准下同步写入提升一个数量级以上（Linux 约 5–10×，Windows 可到数十倍）。
+- **调用栈解析开销** — `includeStack` 现默认 `false`，默认配置整体吞吐约 4–5×。
+  捕获路径本身也做了优化（`Error.captureStackTrace` 裁帧 + 收紧 `stackTraceLimit`），
+  但显式开启时与旧版基本持平——真正的收益来自「默认不做」。
+- **`safeStringify` 误判循环引用** — 同一对象被引用两次时第二处被写成 `"[Circular]"`，
+  导致日志丢数据。改为沿 holder 链回溯祖先。
+- **批量写入突破 `maxSize`** — `writeBatch` 只在批次前检查一次大小，
+  `maxSize: 2000` 实际能产出 67 KB 文件。现在按边界切分。
+- **`close()` 语义不一致** — 同步模式关闭后仍继续写、异步模式静默丢弃。
+  现在两种模式都会停止写入，并新增 `flush()` 用于「只刷盘不销毁」。
+- **`updateConfig({ async })` 被静默忽略** — 现在会重建写入器并生效。
+- **`format.json` 只作用于文件** — 控制台现在是同样的 JSON，便于本地复现线上日志。
+- **非 TTY 环境输出 ANSI 颜色** — 管道 / CI / 容器中默认关闭，支持 `NO_COLOR` / `FORCE_COLOR`。
+- **`formatDate` 只替换第一个令牌** — `'HH:mm | HH:mm'` 第二处会原样保留。
+- **`maxFiles` 少算当前文件** — 实际文件数会变成 `maxFiles + 1`。
+- **分片索引复用** — 改为一次 `readdir` 取当日最大分片，避免中间分片被清理后复用旧编号。
+- **child logger 的事件不上抛** — 父子现在共享事件总线与调用点缓存。
+- **`errorHandling.silent` 未全局生效** — 内部所有失败统一走 `onError` / `silent` 策略。
+
+### Added
+
+- **pm2 / cluster 多进程支持** — 检测 `pm_id` / `NODE_APP_INSTANCE` / `NODE_UNIQUE_ID` 后
+  自动按进程拆分文件名，各进程只轮转、只裁剪自己的文件；可用 `splitByProcess` 关闭。
+  修复前：3 进程共享文件名 + `maxFiles: 4` 时 9000 行只剩 965 行（互相裁剪），
+  且分片能涨到 `maxSize` 的 2 倍。
+- **`handleProcessSignals()`** — 接管 SIGINT/SIGTERM 先刷盘再退出（pm2 reload 不会执行 `exit` 钩子）。
+- **`format.redact`** — 按路径脱敏（`user.pwd`、`*.token`，`*` 匹配任意层级）。
+- **`format.maxMessageLength`** — 限制单条日志长度，避免一个巨型对象撑爆文件。
+- **`context` / `runWithContext()`** — 基于 AsyncLocalStorage 自动携带 requestId / traceId。
+- **`transports`** — 自定义输出目标，transport 拿到原始 entry，格式化懒执行。
+- **`levelEnabled()` / `log(level, ...)`** — 支持动态等级与跳过昂贵参数构造。
+- **`flush()`** — 只把队列刷盘，不销毁实例。
+- **`drop` 事件** — 队列丢日志时触发（按首次 / 每 1000 条节流），配合 `getQueueStatus().dropped` 做监控。
+- **进程退出兜底** — 异步模式注册 `exit` 钩子，正常退出时同步刷掉剩余消息（`flushOnExit`）。
+- **`getQueueStatus()`** 增加 `degraded` / `dropped`，便于暴露监控指标。
+- **`createLogger()`** 工厂函数。
+- **ESM 构建** — 新增 `dist/index.mjs` 与 `exports` 映射，同时保留 CJS。
+
+### Changed
+
+- `format.includeStack` 默认值 `true` → **`false`**（性能优先，需要时显式开启）。
+- `console.colors` 默认改为「按 TTY 自动判断」。
+- `engines.node` 声明为 `>= 18`；补齐 `exports` / `sideEffects`。
+- `npm run docs` 输出到 `docs/api`，不再清空手写的 `docs/*.md`。
+- 测试 196 → 264，新增序列化、脱敏、熔断、批量切分、transport、上下文等覆盖；Jest 增加覆盖率闸门（90% 语句 / 85% 分支），低于阈值直接失败。
+
+### Tooling / Docs
+
+- **`docs/reference.md`** — 新增「所有默认值与语义的唯一权威表」+ 10 条不变量，其他文档改为链接它。
+- **`npm run docs:check`** — 版本号 / Node 版本 / 测试数量 / 废弃说法 / 相对链接一致性校验，接入 CI。
+- **`npm run bench`** — 基准脚本入库，性能文档里的数字可复现（含 1.0.5 vs 1.1.0 同基准对比口径）。
+- **架构图重绘** — `docs/architecture.mmd` / `layers.mmd` / `log-flow.mmd`（原文件名带空格且内容过期）。
+- **英文站点** — `website/en/`，与中文站结构完全对齐（锚点、切换链接、版本/测试数由 `docs:check` 校验）。
+- **CI** 增加 `format:check` 与 `docs:check`；`typecheck` 覆盖 examples。
+
 ## [1.0.5] - 2026-08-24
 
 ### Removed

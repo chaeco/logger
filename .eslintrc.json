@@ -22,10 +22,14 @@
     "no-console": "off",
     "no-var-requires": "off"
   },
-  "env": {
-    "node": true,
-    "browser": true,
-    "es2022": true
-  },
+  "overrides": [
+    {
+      "files": ["tests/**/*.ts"],
+      "rules": {
+        "@typescript-eslint/no-explicit-any": "off",
+        "no-extra-semi": "off"
+      }
+    }
+  ],
   "ignorePatterns": ["dist", "node_modules", "coverage", "docs"]
 }

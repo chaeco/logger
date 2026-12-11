@@ -51,8 +51,8 @@ describe('NodeWriter — mocked fs branches', () => {
         return {
           ...real,
           existsSync: () => true,
-          statSync: () => {
-            throw 'stat fail'
+          readdirSync: () => {
+            throw 'readdir fail'
           },
         }
       })

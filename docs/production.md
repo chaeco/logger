@@ -1,6 +1,6 @@
 # 生产环境部署指南
 
-> **运行时要求**：仅支持 Node.js，不支持浏览器环境。
+> **运行时要求**：仅支持 Node.js（>= 18），不支持浏览器环境。
 
 ---
 
@@ -13,7 +13,7 @@ import { Logger } from '@chaeco/logger'
 
 const log = new Logger({
   name: 'app',
-  level: process.env.LOG_LEVEL as any ?? 'info',
+  level: (process.env.LOG_LEVEL as any) ?? 'info',
   file: {
     path: process.env.LOG_PATH ?? './logs',
     filename: 'app',
@@ -24,21 +24,32 @@ const log = new Logger({
   },
   async: {
     enabled: true,
-    queueSize: 5000,   // 默认值：适合中等-高并发
-    batchSize: 200,    // 每次写入打包 200 条消息
-    flushInterval: 500, // 最多等待 500ms 触发一次写入
-    overflowStrategy: 'block', // 推荐：队列满时等待，保证日志不丢失
+    queueSize: 5000,
+    batchSize: 200,
+    flushInterval: 500,
+    overflowStrategy: 'block',  // 队列满时等待；有退避 + 熔断保护
   },
   console: {
     enabled: process.env.NODE_ENV !== 'production',
-    colors: true,
     timestamp: true,
+    // colors 不设置 = 按 TTY 自动判断
+  },
+  format: {
+    json: process.env.NODE_ENV === 'production',
+    redact: ['req.headers.authorization', '*.secret', '*.token'],
+    maxMessageLength: 8192,
   },
   errorHandling: {
     silent: true,
     fallbackToConsole: false,
     onError: (err, ctx) => externalAlert(err, ctx),
   },
+})
+
+// 进程退出时把队列里剩下的日志刷掉（也支持显式 await log.close()）
+process.on('SIGTERM', async () => {
+  await log.close()
+  process.exit(0)
 })
 ```
 
@@ -50,23 +61,24 @@ const log = new Logger({
   level: 'warn',
   file: {
     path: './logs',
-    filename: 'svc',
+    filename: `svc-${process.pid}`, // 多进程时按进程拆分，避免互相截断
     maxSize: 200 * 1024 * 1024,
     maxFiles: 7,
     compress: true,
   },
   async: {
     enabled: true,
-    queueSize: 10000,  // 充分缓冲，应对流量突发
-    batchSize: 500,    // 大批次提高 I/O 效率
-    flushInterval: 100, // 频繁刷新，避免积压
-    overflowStrategy: 'drop', // 极端吞吐优先保护服务，可容忍少量日志丢失
+    queueSize: 10000,
+    batchSize: 500,
+    flushInterval: 100,
+    overflowStrategy: 'drop', // 吞吐优先；丢弃量可从 getQueueStatus().dropped 观察
   },
   console: { enabled: false },
   format: {
-    json: true,       // 结构化日志，便于采集和分析
-    jsonIndent: 0,    // 不缩进，减少文件大小
-    includeStack: false, // 高并发时禁用堆栈捕获
+    json: true,
+    jsonIndent: 0,
+    includeStack: false,
+    maxMessageLength: 4096,
   },
 })
 ```
@@ -85,59 +97,183 @@ const log = new Logger({
 | `retryDelay` | 重试间隔基数（毫秒），实际延迟 = `retryDelay × attempt` | `100`（默认） |
 
 `maxFiles` 语义补充：
-- 统计对象是物理文件总数（`.log` + `.log.gz`）。
+- 统计对象是物理文件总数（`.log` + `.log.gz`），**包含当前正在写的文件**。
 - 在 `compress: true` 下，先压缩归档，再执行数量裁剪。
 - 数量裁剪优先保留新日期和新分片，并保护当前活跃文件。
+- 批次写入会在 `maxSize` 边界切分，单文件不会因为批次过大而严重超限。
 
-多进程边界：
-- 单进程（含 child logger）是共享同一文件写入器。
-- 多进程同时写同一 `path + filename` 不保证严格有序与零丢失。
-- 建议使用 `filename: \`app-${process.pid}\`` 等方式按进程拆分。
+多进程边界见下一节。
+
+---
+
+## pm2 / cluster 多进程
+
+多个进程同时写同一个 `path + filename` 会出现三个互相叠加的问题：
+
+1. 各自维护自己的 `currentFileSize`，轮转会撞车——两个进程往同一个 `.1.log` 里追加，
+   实测分片能到 `maxSize` 的 2 倍。
+2. 各自按 `maxFiles` 裁剪，会**删掉别的进程正在写的文件**。
+3. 压缩会去合并别的进程的分片。
+
+**默认已经按进程拆分了**，无需额外配置：
+
+```typescript
+new Logger({ file: { path: './logs', filename: 'app' } })
+// pm_id=0 → logs/app-pm0-2026-12-11.log
+// pm_id=1 → logs/app-pm1-2026-12-11.log
+```
+
+识别依据：`pm_id`（pm2，cluster/fork 模式都有）、`NODE_APP_INSTANCE`、`NODE_UNIQUE_ID`（Node cluster）。
+自定义进程管理器可以设置 `LOGGER_PROCESS_ID`，或直接 `splitByProcess: true`。
+
+实测（3 进程 × 3000 条，`maxFiles: 4`，`maxSize: 20 KB`）：
+
+| 配置 | 文件数 | 分片最大 | 最终保留行数 |
+|------|--------|----------|--------------|
+| 共享文件名（`splitByProcess: false`） | 4 | 40 KB（超限 2×） | **965 / 9000** |
+| 按进程拆分（默认） | 12（每进程 ≤4） | 20 KB | 2640 / 9000 † |
+
+† 保留行数受 `maxFiles` 策略影响，不是丢失；对比重点在于共享文件名下 **89% 的行被其它进程裁掉**。
+
+> `maxFiles` 是**按进程**计的。3 个进程 + `maxFiles: 7` = 最多 21 个文件。
+> 想控制总磁盘占用，按进程数除一下。
+
+### 重启 / 重载时的最后一批日志
+
+pm2 的重载流程是 `SIGINT` →（`kill_timeout` 后）`SIGKILL`。被信号终止时
+`process.on('exit')` **不会执行**，异步队列里的日志会丢。
+
+```typescript
+// 接管信号：先刷盘再按原语义退出；超时（默认 1s）直接放行，不阻塞重启
+log.handleProcessSignals(['SIGINT', 'SIGTERM'], 800)
+```
+
+如果应用自己已经处理了信号，就在自己的 handler 里 `await log.close()`，不要重复接管。
 
 ---
 
 ## 异步写入参数速查表
 
-根据应用的预期 QPS（每秒请求数）选择合适的异步队列参数（仅在 `async.enabled: true` 时生效）：
+| 并发规模 | QPS | queueSize | batchSize | flushInterval | overflowStrategy |
+|--------|-----|----|----------|---------------|-----------------|
+| 低流量 | < 1k | 1000 | 50-100 | 1000-2000 | `drop` |
+| **标准** | **1k-10k** | **5000** | **200** | **500** | **`block`** |
+| 高流量 | > 10k | 10000 | 500+ | 100-300 | `drop` |
 
-| 并发规模 | QPS | queueSize | batchSize | flushInterval | overflowStrategy | 特点 |
-|--------|-----|----|----------|---------------|-----------------|------|
-| 低流量 | < 1k | 1000 | 50-100 | 1000-2000 | `drop` | 低延迟，可接纳丢失 |
-| **标准** | **1k-10k** | **5000** | **200** | **500** | **`block`** | **默认推荐，保证不丢** |
-| 高流量 | > 10k | 10000 | 500+ | 100-300 | `drop` | 保护服务，可接纳丢失 |
+**失败保护参数**（1.1.0 新增，默认值即可用）：
 
-**参数解释**：
-- `queueSize`: 内存中最多缓冲多少条消息；超过后由 `overflowStrategy` 决定是否丢弃或等待
-- `batchSize`: 每次磁盘写入打包多少条消息（越大 I/O 效率越高）
-- `flushInterval`: 即使未达到 `batchSize`，等待多久就强制刷新（毫秒）
-- `overflowStrategy`: 队列满时的处理方式
-  - `drop`: 直接丢弃新消息，**响应最快但可能丢日志**
-  - `block`: 等待当前批次写完后继续入队，**保证日志完整但可能延迟业务线程**
+| 参数 | 默认 | 说明 |
+|------|------|------|
+| `failureThreshold` | 10 | 连续失败多少次后熔断，熔断期间新日志直接丢弃并计数 |
+| `backoffBase` | 50 | 退避基数（ms），按 2 的幂增长 |
+| `backoffMax` | 2000 | 退避上限（ms） |
+| `blockTimeout` | 5000 | `block` 策略下单条消息最长等待时间，超时丢弃 |
 
-**选择建议**：
-| 场景 | 推荐策略 | 原因 |
-|------|--------|------|
-| 标准 Web 应用 | `block` | 日志通常不能丢，接受毫秒级延迟 |
-| 金融/支付系统 | `block` + 增大 queueSize | 绝对不能丢日志 |
-| 实时流计算 | `drop` | 超低延迟优先，少量日志丢失可接受 |
-| 信息流推荐系统 | `drop` | 吞吐量优先，丢日志影响有限 |
+> **为什么需要熔断**：磁盘满 / 权限变更时，`block` 策略如果只是"一直等"，
+> 就会变成无限自旋，把事件循环饿死——整个服务假死，且 stderr 被刷爆。
+> 熔断后系统会降级为"丢日志但不影响业务"，并在磁盘恢复后自动继续写入。
+
+`getQueueStatus()` 可用于暴露指标：
+
+```typescript
+setInterval(() => {
+  const { size, degraded, dropped } = log.getQueueStatus()
+  metrics.gauge('logger.queue_size', size)
+  metrics.gauge('logger.dropped_total', dropped)
+  if (degraded) alerting.warn('日志写入已熔断，请检查磁盘')
+}, 10_000)
+```
 
 ---
 
+## 敏感信息脱敏
+
+日志里出现密码 / 令牌是合规红线。用 `redact` 在进入任何输出通道前统一处理：
+
+```typescript
+format: {
+  redact: [
+    'req.headers.authorization',
+    'user.secret',
+    '*.token',
+    'cards.*.cvv',
+  ],
+}
+```
+
+- 路径用 `.` 分隔，`*` 匹配任意一层（数组下标也算一层）。
+- 命中后替换为 `[REDACTED]`，原始对象不会被修改。
+- 未配置时不产生任何拷贝开销。
+
+---
+
+## 请求上下文（traceId）
+
+不必手动往每条日志里塞 `requestId`：
+
+```typescript
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+app.use((req, res, next) => {
+  log.runWithContext({ requestId: req.id, userId: req.user?.id }, next)
+})
+
+// 之后任何位置调用的 log.info 都会自动带上 requestId
+```
+
+context 会作为 `context` 字段出现在 JSON 输出里，也会拼在纯文本行尾。
+
+---
+
+## 自定义输出目标（transport）
+
+需要同时发 Sentry / Kafka / 采集端时，不用 fork：
+
+```typescript
+const sentryTransport: Transport = {
+  name: 'sentry',
+  write(entry, format) {
+    if (entry.level === 'error') {
+      Sentry.captureMessage(format.plain(), { level: 'error' })
+    }
+  },
+}
+
+const log = new Logger({
+  transports: [sentryTransport],
+  file: { enabled: true, path: './logs' },
+})
+```
+
+- transport 拿到的是**原始 entry**，需要字符串时调用 `format.plain()` / `format.console()`（懒执行）。
+- 单个 transport 抛错或 reject 不会影响其它输出，错误走 `errorHandling.onError`。
+
+---
+
+## 持久性边界（必须知道）
+
+- 写入走 `writeSync`，进的是**操作系统页缓存**，没有 `fsync`。进程崩溃不会丢已经写出的行；
+  **整机断电 / 内核崩溃仍可能丢最后几秒**。
+- 要更强持久性：调用 `await log.flush()` 后自行 `fsync` 日志目录，或把日志投递到独立采集端。
+- `block` 策略保证的是「尽量不丢」，不是「断电不丢」；磁盘持续故障时会熔断降级为丢弃（见 `drop` 事件）。
+
 ## 优雅关闭
 
-务必在进程退出前 `await log.close()`，否则异步队列中的消息将丢失。
+**正常退出**：`process.once('exit')` 钩子会同步刷掉队列里剩余消息（仅异步模式注册）。
+`process.exit()` 与 `kill -9` 无法拦截，重要场景仍建议显式关闭：
 
 ```typescript
 async function shutdown(signal: string) {
   log.info(`收到 ${signal}，正在关闭...`)
-  await log.close()
+  await log.close() // 刷队列 + 释放文件句柄 + 关闭 transport
   process.exit(0)
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'))
-process.on('SIGINT',  () => shutdown('SIGINT'))
+process.on('SIGINT', () => shutdown('SIGINT'))
 ```
+
+只想刷盘、不销毁实例时用 `await log.flush()`（serverless 场景常用）。
 
 ---
 
@@ -156,7 +292,6 @@ process.on('SIGINT',  () => shutdown('SIGINT'))
 
 ```typescript
 log.on('fileWriteError', (e) => {
-  // 文件写入失败：磁盘满、权限变更等
   alerting.trigger({
     title: '日志写入失败',
     message: e.message,

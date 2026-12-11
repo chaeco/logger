@@ -1,30 +1,50 @@
 {
   "name": "@chaeco/logger",
-  "version": "1.0.5",
-  "description": "A comprehensive logging module with file rotation, colors, and multiple log levels",
+  "version": "1.1.0",
+  "description": "Production-grade Node.js logger: file rotation, gzip, batched async writes, redaction, request context, pm2/cluster support",
   "main": "dist/index.js",
+  "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.mjs",
+      "require": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
-    "build": "rm -rf dist && rollup -c rollup.config.mjs",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && rollup -c rollup.config.mjs",
     "build:watch": "rollup -c rollup.config.mjs -w",
     "dev": "tsx src/index.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.eslint.json",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
-    "lint": "eslint src/**/*.ts",
-    "lint:fix": "eslint src/**/*.ts --fix",
-    "format": "prettier --write \"src/**/*.ts\" \"examples/**/*.ts\"",
-    "format:check": "prettier --check \"src/**/*.ts\" \"examples/**/*.ts\"",
-    "docs": "typedoc --out docs src/index.ts",
-    "docs:watch": "typedoc --out docs src/index.ts --watch",
-    "prepublishOnly": "npm run build && npm test"
+    "bench": "node bench/index.mjs",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" \"examples/**/*.ts\"",
+    "lint:fix": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --fix",
+    "format": "prettier --write \"src/**/*.ts\" \"examples/**/*.ts\" \"bench/**/*.mjs\" \"scripts/**/*.mjs\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"examples/**/*.ts\" \"bench/**/*.mjs\" \"scripts/**/*.mjs\"",
+    "docs": "typedoc --out docs/api src/index.ts",
+    "docs:check": "node scripts/check-docs.mjs",
+    "verify": "node scripts/verify.mjs",
+    "prepublishOnly": "npm run verify -- --fast"
   },
   "keywords": [
     "logger",
     "logging",
     "file-rotation",
     "colors",
-    "typescript"
+    "typescript",
+    "pm2",
+    "cluster",
+    "structured-logging",
+    "redaction"
   ],
   "author": "iptodays",
   "license": "MIT",
@@ -54,7 +74,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "publishConfig": {
     "access": "public",

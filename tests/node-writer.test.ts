@@ -107,8 +107,9 @@ describe('NodeWriter — init()', () => {
         return {
           ...real,
           existsSync: () => true,
-          statSync: () => {
-            throw new Error('stat fail')
+          // 分片索引靠一次 readdir 确定，这里让它失败以覆盖错误分支
+          readdirSync: () => {
+            throw new Error('readdir fail')
           },
         }
       })

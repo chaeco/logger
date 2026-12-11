@@ -1,0 +1,116 @@
+classDiagram
+    direction TB
+
+    class Logger {
+        -level: LogLevel
+        -name: string
+        -fileManager: FileManager
+        -consoleEnabled: boolean
+        -fileEnabled: boolean
+        -formatter: LogFormatter
+        -callerInfoHelper: CallerInfoHelper
+        -errorHandling: ErrorHandlingOptions
+        -eventHandlers: Map~LoggerEventType, LoggerEventHandler[]~
+        -transports: Transport[]
+        -closed: boolean
+        +debug/info/warn/error(...args)
+        +log(level, ...args)
+        +levelEnabled(level) boolean
+        +setLevel/getLevel()
+        +child(name) Logger
+        +runWithContext(ctx, fn) T
+        +getContext() Record
+        +configureFormat/configureErrorHandling()
+        +updateConfig(options) Promise
+        +flush() Promise
+        +handleProcessSignals(signals, timeoutMs) Function
+        +close() Promise
+        +getQueueStatus() QueueStatus
+    }
+
+    class FileManager {
+        -nodeWriter: NodeWriter
+        -asyncQueue: AsyncQueue
+        -options: Required~FileOptions~
+        -isInitialized: boolean
+        -initError: Error
+        +init()
+        +write(msg) Promise
+        +flush() Promise
+        +flushSync()
+        +close() Promise
+        +getOptions() FileOptions
+        +getQueueStatus() QueueStatus
+    }
+
+    class NodeWriter {
+        -fd: number
+        -currentFilePath: string
+        -currentFileSize: number
+        -fileIndex: number
+        -compressionPending: boolean
+        +init()
+        +write(msg) Promise
+        +writeBatch(msgs) Promise
+        +writeBatchSync(msgs)
+        +close()
+        +closeAsync() Promise
+    }
+
+    class AsyncQueue {
+        -queue: string[]
+        -consecutiveFailures: number
+        -degraded: boolean
+        -dropped: number
+        +start()
+        +enqueue(msg) Promise
+        +flush() Promise~boolean~
+        +stop() Promise
+        +drainSync(write)
+        +get isDegraded()
+        +get droppedCount()
+    }
+
+    class LogFormatter {
+        +settings: FormatterSettings
+        +formatMessage(entry) string
+        +formatConsoleMessage(entry) string
+        +updateFormat(partial)
+    }
+
+    class CallerInfoHelper {
+        -cache: Map~string, CallerInfo~
+        -maxFrames: number
+        +getCallerInfo(skip) CallerInfo
+        +clearCache()
+    }
+
+    class Transport {
+        <<interface>>
+        +name?: string
+        +write(entry, format)
+        +flush?()
+        +close?()
+    }
+
+    class redact {
+        <<module>>
+        +redact(value, paths) unknown
+    }
+
+    class serialize {
+        <<module>>
+        +safeStringify(obj, indent, maxLen) string
+        +truncate(text, max) string
+    }
+
+    Logger --> FileManager : 写文件（owner 才拥有）
+    Logger --> LogFormatter : 格式化
+    Logger --> CallerInfoHelper : includeStack 时解析
+    Logger --> Transport : 0..n 自定义输出
+    Logger ..> redact : 创建 entry 时脱敏
+    FileManager --> NodeWriter : 同步 fd 写入
+    FileManager --> AsyncQueue : 异步批量
+    AsyncQueue --> NodeWriter : writeBatch
+    LogFormatter ..> serialize : 安全序列化
+    NodeWriter ..> serialize : 无

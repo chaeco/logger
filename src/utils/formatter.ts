@@ -1,8 +1,7 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 import { LogEntry, FormatOptions } from '../core/types'
 import { ColorUtils } from './color-utils'
 import { formatDate } from './date-utils'
+import { safeStringify, truncate } from './serialize'
 
 /**
  * 格式化器运行时配置
@@ -18,6 +17,10 @@ export interface FormatterSettings {
     includeName: boolean
     json: boolean
     jsonIndent: number
+    /** 需要脱敏的字段路径（由 Logger 在创建 entry 时应用，这里仅做类型声明） */
+    redact?: string[]
+    /** 单条日志最大字符数，0 / undefined 表示不限制 */
+    maxMessageLength?: number
   }
 }
 
@@ -45,6 +48,8 @@ export class LogFormatter {
     if (options.includeName !== undefined) f.includeName = options.includeName
     if (options.json !== undefined) f.json = options.json
     if (options.jsonIndent !== undefined) f.jsonIndent = options.jsonIndent
+    if (options.redact !== undefined) f.redact = options.redact
+    if (options.maxMessageLength !== undefined) f.maxMessageLength = options.maxMessageLength
   }
 
   // ─── 公开格式化方法 ───────────────────────────────────────
@@ -58,51 +63,32 @@ export class LogFormatter {
 
     // 自定义格式化函数
     if (format.enabled && format.formatter) {
-      try {
-        return format.formatter(entry)
-      } catch (error) {
-        console.error('Error in custom formatter:', error)
-        // 降级到默认格式
-      }
+      const custom = this.runCustomFormatter(entry)
+      if (custom !== undefined) return custom
     }
 
-    // JSON 格式输出
-    if (format.json) {
-      const jsonEntry: Record<string, unknown> = {
-        timestamp: entry.timestamp,
-        level: entry.level,
-        message: entry.message,
-      }
-      if (format.includeName && entry.name) jsonEntry.name = entry.name
-      if (format.includeStack && entry.file && entry.line) {
-        jsonEntry.file = entry.file
-        jsonEntry.line = entry.line
-      }
-      if (entry.data !== undefined) jsonEntry.data = entry.data
-      return this.safeStringify(jsonEntry, format.jsonIndent)
-    }
+    if (format.json) return this.buildJson(entry)
 
     // 默认格式：文件日志始终包含时间戳
     return this.buildPlainText(entry, true)
   }
 
   /**
-   * 格式化为带 ANSI 颜色的控制台字符串。
-   * 无色模式下使用纯文本，且遵守 consoleTimestamp 开关（与文件格式独立）。
-   * 自定义 formatter 函数的优先级高于颜色开关。
+   * 格式化为控制台字符串。
+   * - JSON 模式下与文件输出保持一致（便于本地复现线上日志）
+   * - 无色模式下遵守 consoleTimestamp 开关（与文件格式独立）
+   * - 自定义 formatter 函数的优先级高于颜色开关
    */
   formatConsoleMessage(entry: LogEntry): string {
     const { consoleColors, consoleTimestamp, format } = this.settings
 
-    // 自定义格式化函数优先——无论是否启用颜色，均走自定义逻辑
     if (format.enabled && format.formatter) {
-      try {
-        return format.formatter(entry)
-      } catch (error) {
-        console.error('Error in custom formatter:', error)
-        // 降级到默认格式
-      }
+      const custom = this.runCustomFormatter(entry)
+      if (custom !== undefined) return custom
     }
+
+    // JSON 模式下不做颜色渲染：着色会破坏可解析性
+    if (format.json) return this.buildJson(entry)
 
     if (!consoleColors) {
       // 无色模式：纯文本，遵守 consoleTimestamp 开关。
@@ -124,14 +110,36 @@ export class LogFormatter {
       parts.push(ColorUtils.colorizeFileLocation(`${entry.file}:${entry.line}`))
     }
 
-    parts.push(ColorUtils.colorizeMessage(entry.level, entry.message))
+    parts.push(ColorUtils.colorizeMessage(entry.level, this.clip(entry.message)))
 
-    if (entry.data !== undefined) parts.push(this.safeStringify(entry.data))
+    if (entry.context !== undefined) parts.push(this.serialize(entry.context))
+
+    if (entry.data !== undefined) parts.push(this.serialize(entry.data))
 
     return parts.join(' ')
   }
 
   // ─── 私有辅助 ───────────────────────────────────────────────
+
+  private runCustomFormatter(entry: LogEntry): string | undefined {
+    const formatter = this.settings.format.formatter
+    if (!formatter) return undefined
+    try {
+      return formatter(entry)
+    } catch (error) {
+      console.error('Error in custom formatter:', error)
+      return undefined
+    }
+  }
+
+  private clip(text: string): string {
+    const max = this.settings.format.maxMessageLength
+    return max && max > 0 ? truncate(text, max) : text
+  }
+
+  private serialize(value: unknown, indent?: number): string {
+    return safeStringify(value, indent, this.settings.format.maxMessageLength ?? 0)
+  }
 
   /**
    * 构建纯文本日志行，供文件输出和无色控制台复用。
@@ -154,40 +162,41 @@ export class LogFormatter {
       parts.push(`(${entry.file}:${entry.line})`)
     }
 
-    parts.push(entry.message)
+    parts.push(this.clip(entry.message))
 
-    if (entry.data !== undefined) parts.push(this.safeStringify(entry.data))
+    if (entry.context !== undefined) parts.push(this.serialize(entry.context))
+
+    if (entry.data !== undefined) parts.push(this.serialize(entry.data))
 
     return parts.join(' ')
   }
 
   /**
-   * 安全的 JSON 序列化，处理循环引用
+   * 构建 JSON 日志行。控制台与文件共用，保证两边结构一致。
    */
-  private safeStringify(obj: any, indent?: number): string {
-    // 基础类型直接返回或使用默认序列化，提升性能
-    if (obj === null || typeof obj !== 'object') return String(obj)
-
-    try {
-      // 只有对象才需要 WeakSet 检查循环引用
-      const seen = new WeakSet()
-      return JSON.stringify(
-        obj,
-        (_key: string, value: any) => {
-          if (typeof value === 'object' && value !== null) {
-            if (seen.has(value)) return '[Circular]'
-            seen.add(value)
-          }
-          return value
-        },
-        indent
-      )
-    } catch {
-      try {
-        return String(obj)
-      } catch {
-        return '[Unable to serialize]'
-      }
+  private buildJson(entry: LogEntry): string {
+    const { format } = this.settings
+    const jsonEntry: Record<string, unknown> = {
+      timestamp: entry.timestamp,
+      level: entry.level,
+      message: this.clip(entry.message),
     }
+    if (format.includeName && entry.name) jsonEntry.name = entry.name
+    if (format.includeStack && entry.file && entry.line) {
+      jsonEntry.file = entry.file
+      jsonEntry.line = entry.line
+    }
+    if (entry.context !== undefined) jsonEntry.context = entry.context
+    if (entry.data !== undefined) jsonEntry.data = this.jsonField(entry.data)
+    // 整体不再截断：保证输出始终是合法 JSON
+    return safeStringify(jsonEntry, format.jsonIndent)
+  }
+
+  /** JSON 模式下把超大字段降级为截断后的字符串，避免整行失效 */
+  private jsonField(value: unknown): unknown {
+    const max = this.settings.format.maxMessageLength
+    if (!max || max <= 0) return value
+    const text = safeStringify(value)
+    return text.length > max ? truncate(text, max) : value
   }
 }

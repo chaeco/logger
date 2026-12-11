@@ -10,6 +10,14 @@
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent'
 
 /**
+ * 错误上报回调。
+ * 所有内部失败（文件写入、队列刷新、transport 异常）都通过它上报，
+ * 由 Logger 统一决定是否静默、是否降级到 console。
+ * @internal
+ */
+export type ErrorReporter = (error: Error, context: string) => void
+
+/**
  * Logger 配置选项
  */
 export interface LoggerOptions {
@@ -27,6 +35,15 @@ export interface LoggerOptions {
   async?: AsyncWriteOptions
   /** 错误处理配置 */
   errorHandling?: ErrorHandlingOptions
+  /** 自定义输出目标（可与内置 console / file 并存） */
+  transports?: Transport[]
+  /** 静态上下文，会合并进每条日志的 context 字段 */
+  context?: Record<string, unknown>
+  /**
+   * 是否在进程正常退出时同步刷新异步队列，默认为 true。
+   * 只对启用异步写入的 logger 生效；`process.exit()` 与异常退出无法拦截。
+   */
+  flushOnExit?: boolean
 }
 
 /**
@@ -51,6 +68,17 @@ export interface FileOptions {
   retryCount?: number
   /** 重试间隔基数（毫秒），实际延迟为 retryDelay * attempt，默认为 100 */
   retryDelay?: number
+  /**
+   * 多进程（pm2 / cluster）下是否自动给文件名加进程后缀，默认为自动检测。
+   *
+   * - 不设置：检测到 `pm_id` / `NODE_APP_INSTANCE` / `NODE_UNIQUE_ID` 时自动拆分
+   * - `true`：总是拆分（自定义进程管理器可配合 `LOGGER_PROCESS_ID`）
+   * - `false`：关闭拆分（你自己保证每个进程用不同的 `filename`）
+   *
+   * 拆分后文件名形如 `app-pm0-2026-12-11.log`，各进程只轮转/裁剪自己的文件。
+   * 注意 `maxFiles` 是**按进程**计算的，N 个进程最终会占用 N × maxFiles 个文件。
+   */
+  splitByProcess?: boolean
 }
 
 /**
@@ -59,18 +87,22 @@ export interface FileOptions {
 export interface ConsoleOptions {
   /** 是否启用控制台输出，默认为 true */
   enabled?: boolean
-  /** 是否启用彩色输出，默认为 true */
+  /**
+   * 是否启用彩色输出。
+   * - `true`：总是输出 ANSI 颜色
+   * - `false`：从不输出
+   * - 不设置（默认）：仅当 stdout 是 TTY 且未设置 NO_COLOR 时输出
+   */
   colors?: boolean
   /** 是否显示时间戳，默认为 true */
   timestamp?: boolean
 }
 
 /**
- * 日志条目接口
- * @internal
+ * 日志条目。
+ * 自定义 formatter 与 transport 都会收到它。
  */
 export interface LogEntry {
-  /* eslint-disable @typescript-eslint/no-explicit-any */
   /** 日志等级 */
   level: LogLevel
   /** 日志消息内容 */
@@ -83,14 +115,16 @@ export interface LogEntry {
   file?: string
   /** 调用者行号 */
   line?: number
-  /** 附加数据 */
+  /** 附加数据（已脱敏） */
   data?: any
+  /** 上下文（静态 context + 异步上下文） */
+  context?: Record<string, unknown>
 }
 
 /**
  * Logger 事件类型
  */
-export type LoggerEventType = 'error' | 'fileWriteError' | 'levelChange'
+export type LoggerEventType = 'error' | 'fileWriteError' | 'levelChange' | 'drop'
 
 /**
  * Logger 事件处理程序
@@ -101,7 +135,6 @@ export type LoggerEventHandler = (event: LoggerEvent) => void
  * Logger 事件接口
  */
 export interface LoggerEvent {
-  /* eslint-disable @typescript-eslint/no-explicit-any */
   /** 事件类型 */
   type: LoggerEventType
   /** 事件消息 */
@@ -125,14 +158,18 @@ export interface FormatOptions {
   timestampFormat?: string
   /** 自定义格式化函数 */
   formatter?: (entry: LogEntry) => string
-  /** 是否包含调用栈信息，默认为 true */
+  /** 是否解析并输出调用者文件/行号，默认为 false（解析堆栈开销较大） */
   includeStack?: boolean
   /** 是否包含 logger 名称，默认为 true */
   includeName?: boolean
-  /** JSON 格式输出，默认为 false */
+  /** JSON 格式输出（同时作用于控制台与文件），默认为 false */
   json?: boolean
   /** JSON 缩进空格数（仅当 json=true 时生效），0 表示不缩进 */
   jsonIndent?: number
+  /** 需要脱敏的字段路径，例如 ['user.pwd', 'headers.authorization', 'req.body.secret']；'*' 匹配任意层级 */
+  redact?: string[]
+  /** 单条日志（消息或序列化后的 data）的最大字符数，超出部分截断，0 表示不限制 */
+  maxMessageLength?: number
 }
 
 /**
@@ -156,8 +193,16 @@ export interface AsyncWriteOptions {
    *  - 一般应用：500-1000
    *  - 吞吐量优先：1000+ */
   flushInterval?: number
-  /** 队列满时的处理策略：'drop'（丢弃新消息）、'block'（等待当前批次写完再继续） */
+  /** 队列满时的处理策略：'drop'（丢弃新消息）、'block'（等待队列腾出空间，有超时保护） */
   overflowStrategy?: 'drop' | 'block'
+  /** 连续刷新失败多少次后熔断（停止自动重试，直接丢弃并上报），默认为 10 */
+  failureThreshold?: number
+  /** 失败退避基数（毫秒），实际延迟按 2 的幂次增长，默认为 50 */
+  backoffBase?: number
+  /** 失败退避上限（毫秒），默认为 2000 */
+  backoffMax?: number
+  /** 'block' 策略下单条消息最长等待时间（毫秒），超时后丢弃，默认为 5000 */
+  blockTimeout?: number
 }
 
 /**
@@ -171,4 +216,34 @@ export interface ErrorHandlingOptions {
   onError?: (error: Error, context: string) => void
   /** 是否在错误时降级到控制台输出，默认为 true */
   fallbackToConsole?: boolean
+}
+
+/**
+ * 传给 transport 的格式化助手。懒执行——不调用就不会产生格式化开销。
+ */
+export interface TransportFormat {
+  /** 纯文本（文件格式，始终带时间戳） */
+  plain(): string
+  /** 控制台格式（可能带 ANSI 颜色） */
+  console(): string
+}
+
+/**
+ * 自定义输出目标。
+ * @example
+ * const sentry: Transport = {
+ *   write: (entry) => {
+ *     if (entry.level === 'error') Sentry.captureMessage(entry.message)
+ *   },
+ * }
+ */
+export interface Transport {
+  /** 便于定位问题的名字 */
+  name?: string
+  /** 写入一条日志。可以是同步或异步，异常会被捕获并上报 */
+  write(entry: LogEntry, format: TransportFormat): void | Promise<void>
+  /** 刷新缓冲区（可选） */
+  flush?(): void | Promise<void>
+  /** 释放资源（可选） */
+  close?(): void | Promise<void>
 }

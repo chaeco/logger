@@ -2,19 +2,19 @@
 
 一个功能丰富、高性能的 Node.js 日志库。
 
-[![npm version](https://img.shields.io/badge/版本-1.0.2-blue.svg)](https://github.com/chaeco/logger)
+[![npm version](https://img.shields.io/badge/版本-1.1.0-blue.svg)](https://github.com/chaeco/logger)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D16-339933.svg)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
 [![Build](https://img.shields.io/badge/构建-通过-brightgreen.svg)](https://github.com/chaeco/logger)
-[![Coverage](https://img.shields.io/badge/测试-196%20tests-brightgreen.svg)](https://github.com/chaeco/logger)
+[![Tests](https://img.shields.io/badge/测试-264%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
 
 [English](README.md) | 中文
 
 ## 功能特性
 
 - ✅ **标准日志级别**: `debug`、`info`、`warn`、`error` 和 `silent`。
-- ✅ **自动上下文**: 自动捕获调用者文件路径和行号。
+- ✅ **可选调用点信息**: `includeStack` 控制是否输出文件/行号（默认关闭以保证性能）。
 - ✅ **文件管理**:
   - 基于大小的自动日志轮转。
   - 基于时间/数量的自动清理旧日志。
@@ -23,6 +23,11 @@
 - ✅ **格式化**: 纯文本、JSON 格式及自定义 formatter 函数。
 - ✅ **事件钩子**: 支持 `levelChange`、`fileWriteError` 事件监听。
 - ✅ **子 Logger**: `logger.child('module')` 继承父级配置，独立命名。
+- ✅ **脱敏**: 按路径屏蔽密码 / 令牌（`redact`）。
+- ✅ **请求上下文**: `runWithContext()` 自动携带 requestId / traceId。
+- ✅ **自定义输出**: transport 接入 Sentry / Kafka，无需改源码。
+- ✅ **pm2 / cluster 友好**：自动按进程拆分文件名，可选信号刷盘。
+- ✅ **ESM + CJS 双构建**。
 - ✅ **TypeScript 原生支持**: 完整的类型安全和智能感知。
 - ⚠️ **仅支持 Node.js**: 不支持浏览器环境。
 
@@ -72,7 +77,7 @@ const logger = new Logger({
     queueSize: 5000, // 默认值：适合中等-高并发
     batchSize: 200,
     flushInterval: 500,
-    overflowStrategy: 'block', // 推荐用 block，保证日志不丢失
+    overflowStrategy: 'block', // 队列满时等待；带退避 + 熔断，不会卡死进程
   },
   format: { json: true, jsonIndent: 2 },
   errorHandling: {
@@ -90,7 +95,7 @@ const logger = new Logger({
 | -------- | ------ | ---------- | --------- | ------------- | ---------------- |
 | 低并发   | < 1k   | 1000-2000  | 50-100    | 1000-2000     | drop             |
 | 中等并发 | 1k-10k | **5000**   | **200**   | **500**       | **block**        |
-| 高并发   | > 10k  | 8000-10000 | 300-500   | 100-300       | block            |
+| 高并发   | > 10k  | 8000-10000 | 300-500   | 100-300       | drop             |
 
 **字段说明**：
 
@@ -99,8 +104,7 @@ const logger = new Logger({
 - `flushInterval`：最多等待多久触发一次写入（毫秒）
 - `overflowStrategy`：队列满时的策略
   - `drop`：丢弃新消息（最快，但会丢日志）
-  - `block`：等待当前批次写完再入队（推荐，保证不丢日志）
-  - `overflow`：当前与 block 等效
+  - `block`：等待队列腾出空间（推荐；有退避 + 熔断保护，磁盘故障时降级为丢弃）
 
 #### 文件保留语义
 
@@ -142,19 +146,49 @@ logger.on('fileWriteError', (e) => {
 ### 生命周期
 
 ```typescript
-// 进程退出前刷新异步队列并关闭文件句柄
-process.on('SIGTERM', async () => {
-  await logger.close()
-  process.exit(0)
-})
+await logger.flush() // 只刷盘，实例仍可用
+await logger.close() // 刷盘 + 释放句柄 + 关闭 transport
+```
+
+### pm2 / cluster
+
+无需配置：检测到 `pm_id`（pm2）、`NODE_APP_INSTANCE`、`NODE_UNIQUE_ID`（cluster）时，
+文件名会自动按进程拆分：
+
+```
+logs/app-pm0-2026-12-11.log
+logs/app-pm1-2026-12-11.log
+```
+
+各进程只轮转、只裁剪自己的文件。`maxFiles` 因此是**按进程**计的
+（3 个 worker × `maxFiles: 7` = 最多 21 个文件）。
+
+```typescript
+// pm2 reload 发 SIGINT；不接管的话异步队列里的日志会丢
+log.handleProcessSignals(['SIGINT', 'SIGTERM'], 800)
+```
+
+> 多进程共享同一文件名（`splitByProcess: false`）不受支持：实测轮转会互相踩
+> （分片能到 `maxSize` 的 2 倍），进程还会删掉彼此正在写的文件。
+
+### 避免无谓的参数构造
+
+```typescript
+if (logger.levelEnabled('debug')) {
+  logger.debug('快照', buildExpensiveSnapshot())
+}
 ```
 
 ## 文档
+
+> 配置项与默认值以 [docs/reference.md](docs/reference.md) 为准。
 
 - [详细示例](docs/examples.md)
 - [性能优化](docs/performance.md)
 - [生产部署最佳实践](docs/production.md)
 - [更新日志](CHANGELOG.md)
+
+站点：[中文](https://chaeco.github.io/logger/) · [English](https://chaeco.github.io/logger/en/)
 
 ## 许可证
 

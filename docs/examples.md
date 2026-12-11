@@ -1,8 +1,10 @@
 # 使用示例
 
-本文档展示 `@chaeco/logger` 的常见用法。所有示例均可在 `examples/` 目录中找到可运行版本。
+本文档展示 `@chaeco/logger` 的常见用法。`examples/basic.ts`、`advanced.ts`、`production.ts` 覆盖了其中的主线场景，可直接运行。
 
-> **运行时要求**：仅支持 Node.js，不支持浏览器环境。
+> **运行时要求**：仅支持 Node.js (>= 18)，不支持浏览器环境。
+>
+> 默认值与语义以 [配置参考](./reference.md) 为准，本文只演示用法。
 
 ---
 
@@ -107,7 +109,10 @@ const log = new Logger({
     queueSize: 5000,     // 推荐：中高并发默认容量
     batchSize: 200,      // 每批写入条数
     flushInterval: 500,  // 最长等待刷新时间（毫秒）
-    overflowStrategy: 'block', // 推荐：不丢日志（吞吐优先可改为 drop）
+    overflowStrategy: 'block', // 推荐：队列满时等待；带退避 + 熔断，不会卡死进程
+    // 失败保护（默认值即可用）
+    failureThreshold: 10,      // 连续失败 10 次后熔断，降级为丢弃
+    blockTimeout: 5000,        // 单条消息最长等待 5s
   },
 })
 ```
@@ -213,4 +218,110 @@ process.on('SIGTERM', async () => {
   await log.close() // 刷新异步队列，确保所有日志落盘
   process.exit(0)
 })
+```
+
+---
+
+## 脱敏（合规必备）
+
+密码、令牌这类字段不该出现在任何日志里。`redact` 在进入输出通道之前统一处理：
+
+```typescript
+const log = new Logger({
+  format: {
+    redact: [
+      'req.headers.authorization', // 固定路径
+      'user.pwd',
+      '*.token',                   // 任意一层的 token
+      'cards.*.cvv',               // 数组下标也算一层
+    ],
+  },
+})
+
+log.info('登录', { user: { name: 'alice', pwd: 'hunter2' } })
+// 输出: {"user":{"name":"alice","pwd":"[REDACTED]"}}
+```
+
+- 原始对象不会被修改。
+- 未配置时不产生任何深拷贝开销。
+- 文件 / 控制台 / transport 看到的是同一份脱敏后的数据。
+
+---
+
+## 请求上下文（requestId / traceId）
+
+不必手动往每条日志里塞 `requestId`：
+
+```typescript
+app.use((req, res, next) => {
+  log.runWithContext({ requestId: req.id, userId: req.user?.id }, () => next())
+})
+
+// 之后任意深度的 log.info 都会自动带上 context
+```
+
+静态上下文可以放在 `new Logger({ context: { service: 'api' } })`，会与异步上下文合并。
+
+---
+
+## 自定义输出目标（transport）
+
+需要同时发 Sentry / Kafka / 采集端时，不用改库：
+
+```typescript
+import type { Transport } from '@chaeco/logger'
+
+const sentry: Transport = {
+  name: 'sentry',
+  write(entry, format) {
+    // format.plain() / format.console() 是懒执行的，不调用就没有格式化开销
+    if (entry.level === 'error') Sentry.captureMessage(format.plain())
+  },
+}
+
+const log = new Logger({ transports: [sentry] })
+```
+
+单个 transport 抛错或 reject 不影响其它输出，错误会走 `errorHandling.onError`。
+
+---
+
+## 避免无谓的参数构造
+
+```typescript
+if (log.levelEnabled('debug')) {
+  log.debug('快照', buildExpensiveSnapshot()) // 只有真会输出时才构造
+}
+```
+
+---
+
+## pm2 / cluster
+
+文件名会自动按进程拆分，无需配置；pm2 reload 走 SIGINT，需要接管信号才能保证最后一批日志落盘。
+完整说明见 [生产部署指南](./production.md#pm2--cluster-多进程)。
+
+---
+
+## 刷盘而不销毁
+
+```typescript
+await log.flush() // 队列刷盘，实例继续可用（serverless / 测试常用）
+
+// 进程正常退出时也会自动刷一次（仅异步模式）；process.exit() 与 kill -9 无法拦截
+await log.close() // 刷盘 + 释放句柄 + 关闭 transport
+```
+
+---
+
+## 监控队列健康度
+
+```typescript
+log.on('drop', (e) => metrics.increment('logger.dropped', e.data.dropped))
+
+setInterval(() => {
+  const { size, degraded, dropped } = log.getQueueStatus()
+  metrics.gauge('logger.queue_size', size)
+  if (degraded) alerting.warn('日志写入已熔断，请检查磁盘')
+}, 10_000)
 ```

@@ -1,7 +1,8 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "noEmit": true
+    "noEmit": true,
+    "rootDir": "."
   },
   "include": ["src/**/*", "tests/**/*", "examples/**/*", "jest.config.js"],
   "exclude": ["node_modules", "dist", "coverage"]

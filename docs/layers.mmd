@@ -1,0 +1,46 @@
+flowchart TB
+    subgraph API["API 层"]
+        direction LR
+        L["Logger\n主类入口"]
+        IDX["index.ts\nlogger 默认实例 · createLogger · 类型导出"]
+    end
+
+    subgraph CORE["核心层"]
+        direction LR
+        TYPES["types.ts\nLogLevel · LogEntry · LoggerOptions\nTransport · AsyncWriteOptions"]
+        FMT["formatter.ts\n纯文本 / 彩色 / JSON\n（json 同时作用于控制台与文件）"]
+    end
+
+    subgraph IO["输出层"]
+        direction LR
+        FM["file-manager.ts\n初始化 · 生命周期 · 错误节流"]
+        PID["process-id.ts\npm2 / cluster 进程识别\n→ 文件名按进程拆分"]
+        NW["node-writer.ts\n常驻 fd · 轮转 · gzip · 清理"]
+        AQ["async-queue.ts\n批量 · 退避 · 熔断"]
+        TR["transports\n自定义输出（Sentry / Kafka）"]
+    end
+
+    subgraph UTIL["工具层"]
+        direction LR
+        CI["caller-info.ts\n调用点解析（可选）"]
+        SER["serialize.ts\n循环引用 · BigInt · 截断"]
+        RED["redact.ts\n路径脱敏"]
+        DT["date-utils.ts\n格式化 + 日期键缓存"]
+        CL["color-utils.ts\nANSI 着色"]
+    end
+
+    IDX --> L
+    L --> TYPES
+    L --> FMT
+    L --> FM
+    L --> TR
+    L --> CI
+    L --> RED
+    FM --> NW
+    FM --> AQ
+    FM --> PID
+    AQ --> NW
+    FMT --> SER
+    FMT --> DT
+    FMT --> CL
+    FMT --> RED
