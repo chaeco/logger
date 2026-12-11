@@ -179,6 +179,22 @@ if (logger.levelEnabled('debug')) {
 }
 ```
 
+## 从 1.0.x 升级
+
+1.1.0 改了 4 个默认值，多数项目不用改代码，但这几项值得逐条对一下：
+
+| 变化 | 处理 |
+|---|---|
+| `format.includeStack` 默认 `false` | 依赖 `(file:line)` 就显式开启 |
+| `console.colors` 按 TTY 判断 | 需要强制就 `colors: true` |
+| `format.json` 也作用于控制台 | 拆两个实例，或关掉控制台 |
+| Node.js `>= 18` | 升级运行时 |
+
+**pm2 / cluster 用户**：文件名现在带进程后缀（`app-pm0-2026-12-11.log`），
+各 worker 不再互相裁剪；采集规则要同步改，`maxFiles` 现在是**按进程**计算的。
+
+完整说明（含 before/after）：[docs/migration-1.1.md](docs/migration-1.1.md)
+
 ## 文档
 
 > 配置项与默认值以 [docs/reference.md](docs/reference.md) 为准。
@@ -186,6 +202,7 @@ if (logger.levelEnabled('debug')) {
 - [详细示例](docs/examples.md)
 - [性能优化](docs/performance.md)
 - [生产部署最佳实践](docs/production.md)
+- [1.0 → 1.1 升级指南](docs/migration-1.1.md)
 - [更新日志](CHANGELOG.md)
 
 站点：[中文](https://chaeco.github.io/logger/) · [English](https://chaeco.github.io/logger/en/)

@@ -225,6 +225,23 @@ if (logger.levelEnabled('debug')) {
 }
 ```
 
+## Upgrading from 1.0.x
+
+Four defaults changed in 1.1.0 — most projects need no code changes, but check these:
+
+| Changed | What to do |
+|---|---|
+| `format.includeStack` is now `false` | add `format: { includeStack: true }` if you rely on `(file:line)` |
+| `console.colors` follows TTY | pass `colors: true` to force |
+| `format.json` also applies to the console | split loggers or disable console for JSON output |
+| Node.js `>= 18` | upgrade |
+
+**pm2 / cluster users:** filenames now include the process (`app-pm0-2026-12-11.log`) so workers
+stop pruning each other's files. Update log collection patterns and remember `maxFiles` is
+**per process**.
+
+Full guide with before/after snippets: [docs/migration-1.1.md](docs/migration-1.1.md).
+
 ## Documentation
 
 | 文档 | 内容 |
@@ -236,6 +253,7 @@ if (logger.levelEnabled('debug')) {
 | [Architecture](docs/architecture.mmd) | 类图（Logger / FileManager / AsyncQueue / Transport） |
 | [Layers](docs/layers.mmd) | 分层结构 |
 | [Log Flow](docs/log-flow.mmd) | 一条日志从调用到落盘的完整路径（含熔断分支） |
+| [Migration 1.0 → 1.1](docs/migration-1.1.md) | 升级检查清单与 before/after |
 | [Changelog](CHANGELOG.md) | 版本变更记录 |
 
 站点：[英文](https://chaeco.github.io/logger/en/) · [中文](https://chaeco.github.io/logger/)
