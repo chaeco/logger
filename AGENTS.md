@@ -39,6 +39,7 @@ Operating manual for automated contributors working inside `@chaeco/logger` — 
 | `npm run format` | Prettier write for the same globs. |
 | `npm run docs:check` | Docs gate: version, Node requirement, test count, retired claims, relative links, export coverage, `llms-full.txt` freshness. |
 | `npm run docs:llms` | Regenerate `llms-full.txt` from `llms.txt` + `README.md` + `docs/*.md`. |
+| `npm run docs:readme` | Validate `README.md` and `README.zh-CN.md` against the shared five-package README template (`docs:check` runs it too). |
 | `npm run docs` | TypeDoc into `docs/api/` (gitignored; not part of the deliverable). |
 | `npm run bench` | Local benchmark (~30 s) that produces the quoted numbers. |
 | `npm run verify` | Full gate: build → tests+coverage → typecheck → lint → format → docs → multi-process → bench. |

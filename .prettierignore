@@ -4,3 +4,7 @@ coverage
 docs
 *.log
 .DS_Store
+
+# kept byte-identical across the five @chaeco packages; this repo formats with
+# semi: false while lite-log formats with semi: true, so it cannot satisfy both
+scripts/check-readme.mjs
