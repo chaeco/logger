@@ -20,13 +20,21 @@ export class FileManager {
   private readonly reporter: ErrorReporter
   private readonly onDrop?: (total: number) => void
   private lastInitAttempt = 0
+  private ready?: Promise<void>
+  private readonly activeWrites = new Set<Promise<void>>()
+  private closing?: Promise<void>
 
   constructor(
     options: FileOptions = {},
     asyncOptions?: AsyncWriteOptions,
     reporter?: ErrorReporter,
-    onDrop?: (total: number) => void
+    onDrop?: (total: number) => void,
+    predecessor?: Promise<void>
   ) {
+    if (predecessor)
+      this.ready = predecessor.then(() => {
+        this.ready = undefined
+      })
     this.onDrop = onDrop
     this.reporter =
       reporter ??
@@ -51,20 +59,9 @@ export class FileManager {
 
     this.nodeWriter = new NodeWriter(this.options, this.reporter)
     if (asyncOptions?.enabled) {
-      const ao: Required<AsyncWriteOptions> = {
-        enabled: asyncOptions.enabled,
-        queueSize: asyncOptions.queueSize ?? 5000,
-        batchSize: asyncOptions.batchSize ?? 200,
-        flushInterval: asyncOptions.flushInterval ?? 500,
-        overflowStrategy: asyncOptions.overflowStrategy ?? 'block',
-        failureThreshold: asyncOptions.failureThreshold ?? 10,
-        backoffBase: asyncOptions.backoffBase ?? 50,
-        backoffMax: asyncOptions.backoffMax ?? 2000,
-        blockTimeout: asyncOptions.blockTimeout ?? 5000,
-      }
       this.asyncQueue = new AsyncQueue(
-        ao,
-        (msgs) => this.nodeWriter.writeBatch(msgs),
+        asyncOptions,
+        (msgs) => this.writeReadyBatch(msgs),
         (error, context) => this.reporter(error, context),
         this.onDrop
       )
@@ -74,7 +71,7 @@ export class FileManager {
 
   /** 提前初始化（可选，首次写入时也会自动初始化） */
   public init(): void {
-    if (this.isInitialized) return
+    if (this.isInitialized || this.ready) return
     try {
       this.nodeWriter.init()
       if (this.nodeWriter.initError) this.initError = this.nodeWriter.initError
@@ -86,38 +83,48 @@ export class FileManager {
   }
 
   async write(message: string): Promise<void> {
-    if (!this.options.enabled) return
-
-    if (!this.isInitialized) {
-      const now = Date.now()
-      if (this.initError && now - this.lastInitAttempt < REINIT_INTERVAL_MS) {
-        // 刚失败过：别再撞墙，直接丢弃（错误已经上报过一次）
-        return
-      }
-      this.lastInitAttempt = now
-      this.initError = undefined
-      this.isInitialized = false
-      this.init()
-      if (this.initError) return
+    if (!this.options.enabled || this.closing) return
+    const write = this.writeAccepted(message)
+    this.activeWrites.add(write)
+    try {
+      await write
+    } finally {
+      this.activeWrites.delete(write)
     }
+  }
 
+  private async writeAccepted(message: string): Promise<void> {
     if (this.asyncQueue) {
+      // 容量限制和丢弃统计在调用时生效；不能在切换屏障之外堆积未计数的日志。
+      if (!this.ready && !this.ensureInitialized()) return
       await this.asyncQueue.enqueue(message)
       return
     }
-
-    await this.nodeWriter.write(message)
+    if (this.ready) await this.ready
+    if (this.ensureInitialized()) await this.nodeWriter.write(message)
   }
 
-  /** 把队列中剩余消息全部刷到磁盘 */
+  private async writeReadyBatch(messages: string[]): Promise<void> {
+    if (this.ready) await this.ready
+    if (!this.ensureInitialized()) throw this.initError
+    await this.nodeWriter.writeBatch(messages)
+  }
+
+  private ensureInitialized(): boolean {
+    if (this.isInitialized) return true
+    const now = Date.now()
+    // 初始化失败时限制重试频率，避免磁盘故障时每条日志都触发一次重试。
+    if (this.initError && now - this.lastInitAttempt < REINIT_INTERVAL_MS) return false
+    this.lastInitAttempt = now
+    this.initError = undefined
+    this.init()
+    return this.isInitialized
+  }
+
+  /** 等待当前批次，尝试排空调用时已入队的消息；写入失败时保留队列。 */
   async flush(): Promise<void> {
-    if (!this.asyncQueue) return
-    let guard = 0
-    while (this.asyncQueue.size > 0 && guard < 1000) {
-      const ok = await this.asyncQueue.flush()
-      if (!ok) break
-      guard++
-    }
+    await Promise.allSettled([...this.activeWrites])
+    await this.asyncQueue?.drain()
   }
 
   /** 获取当前文件配置（只读），供 child logger 复制时使用 */
@@ -131,7 +138,14 @@ export class FileManager {
   }
 
   /** 关闭存储，刷新剩余队列并释放文件句柄 */
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    return (this.closing ??= this.closeAccepted())
+  }
+
+  private async closeAccepted(): Promise<void> {
+    // 已接收但正等待队列空位、磁盘重试或前一代释放的写入，均属于本代。
+    if (this.ready) await this.ready
+    await Promise.allSettled([...this.activeWrites])
     await this.asyncQueue?.stop()
     // 等待后台压缩完成，避免退出时留下 .tmp / .bak 残留
     await this.nodeWriter.closeAsync()

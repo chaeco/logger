@@ -5,6 +5,10 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 /** 内部实际使用的完整配置 */
 type ResolvedOptions = Required<AsyncWriteOptions>
 
+function positiveSize(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback
+}
+
 /**
  * 异步写入队列 - 批量缓冲日志消息，按批次大小或定时间隔写入。
  *
@@ -20,7 +24,10 @@ type ResolvedOptions = Required<AsyncWriteOptions>
 export class AsyncQueue {
   private queue: string[] = []
   private isWriting = false
+  /** 已经从 queue 取走的批次仍可能在重试；flush/stop 必须等待其结果。 */
+  private inFlight?: Promise<boolean>
   private isStopping = false
+  private stopping?: Promise<void>
   private flushTimer?: NodeJS.Timeout
   private readonly options: ResolvedOptions
   private readonly onFlush: (messages: string[]) => Promise<void>
@@ -43,8 +50,8 @@ export class AsyncQueue {
   ) {
     this.options = {
       enabled: options.enabled ?? true,
-      queueSize: options.queueSize ?? 5000,
-      batchSize: options.batchSize ?? 200,
+      queueSize: positiveSize(options.queueSize, 5000),
+      batchSize: positiveSize(options.batchSize, 200),
       flushInterval: options.flushInterval ?? 500,
       overflowStrategy: options.overflowStrategy ?? 'block',
       failureThreshold: options.failureThreshold ?? 10,
@@ -78,7 +85,7 @@ export class AsyncQueue {
 
   /** 启动定时刷新器 */
   start(): void {
-    if (this.flushTimer) return
+    if (this.flushTimer || this.isStopping) return
     this.flushTimer = setInterval(() => {
       if (this.isStopping || this.queue.length === 0) return
       // 熔断状态下也继续探测：写成功会自动恢复
@@ -100,7 +107,7 @@ export class AsyncQueue {
     const deadline = Date.now() + this.options.blockTimeout
 
     while (this.queue.length >= this.options.queueSize) {
-      if (this.options.overflowStrategy === 'drop') {
+      if (this.isStopping || this.options.overflowStrategy === 'drop') {
         this.recordDrop()
         return
       }
@@ -127,8 +134,13 @@ export class AsyncQueue {
       }
     }
 
+    // 等待空位期间可能已关闭或熔断，此时不能向无人消费的队列追加。
+    if (this.isStopping || this.degraded) {
+      this.recordDrop()
+      return
+    }
     this.queue.push(message)
-    if (this.queue.length >= this.options.batchSize) {
+    if (!this.isWriting && this.queue.length >= this.options.batchSize) {
       await this.flush()
     }
   }
@@ -138,8 +150,29 @@ export class AsyncQueue {
    * @returns 是否成功（队列为空也视为成功）
    */
   async flush(): Promise<boolean> {
+    if (this.inFlight) return this.inFlight
     if (this.isWriting || this.queue.length === 0) return this.queue.length === 0
     this.isWriting = true
+    this.inFlight = this.writeBatch()
+    try {
+      return await this.inFlight
+    } finally {
+      this.inFlight = undefined
+      this.isWriting = false
+    }
+  }
+
+  /** 只等待调用时已入队的批次；持续到达的新日志不能无限拖延 flush。 */
+  async drain(): Promise<void> {
+    const batches = Math.ceil(this.queue.length / this.options.batchSize)
+    if (this.inFlight && !(await this.inFlight)) return
+    for (let i = 0; i < batches && this.queue.length; i++) {
+      // 不在这里立即重试，失败批次已回队，交给定时器或 stop 的有限重试。
+      if (!(await this.flush())) return
+    }
+  }
+
+  private async writeBatch(): Promise<boolean> {
     const messages = this.queue.splice(0, this.options.batchSize)
     try {
       await this.onFlush(messages)
@@ -154,18 +187,22 @@ export class AsyncQueue {
       }
       this.reportFailure(error)
       return false
-    } finally {
-      this.isWriting = false
     }
   }
 
   /** 停止定时器并持续刷新直到队列完全清空 */
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return (this.stopping ??= this.stopOnce())
+  }
+
+  private async stopOnce(): Promise<void> {
     if (this.flushTimer) {
       clearInterval(this.flushTimer)
       this.flushTimer = undefined
     }
     this.isStopping = true
+    // 正在写的批次可能失败并退回队列；其结果确定后再计算重试预算。
+    if (this.inFlight) await this.inFlight
 
     // 循环直到队列彻底清空（每次最多写 batchSize 条）。
     // 若 onFlush 持续失败，flush() 会将消息退回队列，此处设置最大重试轮次防止死循环。
@@ -187,8 +224,12 @@ export class AsyncQueue {
     }
 
     if (this.queue.length > 0) {
+      // 关停已耗尽重试预算。先释放队列，重复 stop 时不能再次发送或重复计数。
+      const discarded = this.queue.length
+      this.queue.length = 0
+      for (let i = 0; i < discarded; i++) this.recordDrop()
       this.onError(
-        new Error(`${this.queue.length} unwritten messages were discarded on shutdown`),
+        new Error(`${discarded} unwritten messages were discarded on shutdown`),
         'async_queue_stop'
       )
     }

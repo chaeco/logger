@@ -168,7 +168,7 @@ export interface FormatOptions {
   json?: boolean
   /** JSON 缩进空格数（仅当 json=true 时生效），0 表示不缩进 */
   jsonIndent?: number
-  /** 需要脱敏的字段路径，例如 ['user.pwd', 'headers.authorization', 'req.body.secret']；'*' 匹配任意层级 */
+  /** 需要脱敏的字段路径，例如 ['user.pwd', 'headers.authorization', 'req.body.secret']；'*' 只匹配一段路径 */
   redact?: string[]
   /** 单条日志（消息或序列化后的 data）的最大字符数，超出部分截断，0 表示不限制 */
   maxMessageLength?: number
@@ -180,12 +180,12 @@ export interface FormatOptions {
 export interface AsyncWriteOptions {
   /** 是否启用异步写入，默认为 false */
   enabled?: boolean
-  /** 写入队列最大长度，默认为 5000。
+  /** 写入队列最大长度，须为正安全整数，否则使用默认值 5000。
    *  - 低并发（< 1000 req/s）：1000-2000 可接受
    *  - 中等并发（1000-10000 req/s）：3000-5000 推荐
    *  - 高并发（> 10000 req/s）：8000-10000 推荐 */
   queueSize?: number
-  /** 批量写入的最大条数，默认为 200。
+  /** 批量写入的最大条数，须为正安全整数，否则使用默认值 200。
    *  - 低并发：50-100
    *  - 中等并发：100-200
    *  - 高并发：300-500 */

@@ -7,7 +7,7 @@ tags: [reference, defaults, options, invariants]
 # 配置参考（唯一权威）
 
 > 这份表是**所有默认值与语义的唯一出处**。README、website、其他 docs 若与本文冲突，以本文为准。
-> 版本：1.1.0 · 运行时：Node.js ≥ 18
+> 版本：1.1.1 · 运行时：Node.js ≥ 18
 
 ---
 
@@ -70,8 +70,8 @@ tags: [reference, defaults, options, invariants]
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
 | `enabled` | `false` | 关闭时每条日志同步写盘 |
-| `queueSize` | `5000` | 内存队列上限 |
-| `batchSize` | `200` | 每次落盘的消息条数 |
+| `queueSize` | `5000` | 内存队列上限，非正安全整数时回退 5000 |
+| `batchSize` | `200` | 每批写入的消息条数；非正整数回退到默认值 |
 | `flushInterval` | `500` | 最长等待时间（ms） |
 | `overflowStrategy` | `'block'` | 队列满时：`'drop'` 丢新消息 / `'block'` 等待 |
 | `failureThreshold` | `10` | 连续失败多少次后熔断 |
@@ -117,13 +117,13 @@ tags: [reference, defaults, options, invariants]
 | `log(level, ...args)` | 动态级别入口 |
 | `levelEnabled(level)` | 该级别是否会输出（用于跳过昂贵参数构造） |
 | `setLevel/getLevel` | 运行时调整级别 |
-| `child(name)` | 子 logger，共享文件写入器与事件总线 |
+| `child(name)` | 子 logger，跟随文件写入器切换并共享事件总线；关闭子级不释放共享 transport |
 | `runWithContext(ctx, fn)` | 在异步上下文中执行，日志自动带 `context` |
 | `getContext()` | 读取当前生效的上下文 |
 | `configureFormat/configureErrorHandling` | 局部更新配置 |
 | `updateConfig(options)` | 运行时重配（支持重建写入器） |
-| `flush()` | 只把队列刷盘，实例仍可用 |
-| `close()` | 刷盘 + 释放句柄 + 关闭 transport |
+| `flush()` | 等待在写批次、尝试排空调用时的队列并刷新 transport；实例仍可用，不执行 `fsync` |
+| `close()` | 拒绝新日志、等待在写批次、有限次重试剩余写入，再释放句柄并关闭 transport |
 | `getQueueStatus()` | `{ size, isWriting, degraded, dropped }` |
 | `handleProcessSignals(signals?, timeoutMs?)` | 接管信号：先刷盘再按原语义退出，返回卸载函数（默认 `['SIGINT','SIGTERM']` / 1000ms） |
 

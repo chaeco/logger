@@ -2,15 +2,41 @@
 
 面向生产环境的 Node.js 日志库：按级别过滤的控制台输出、按大小轮转并支持 gzip 归档的文件输出、有上界的异步批量写入、按路径脱敏日志数据、基于 AsyncLocalStorage 的请求上下文、自定义 transport，以及 pm2 / cluster 下按进程隔离的文件名。零运行时依赖。
 
-[![npm version](https://img.shields.io/badge/版本-1.1.0-blue.svg)](https://github.com/chaeco/logger)
+[![npm version](https://img.shields.io/badge/版本-1.1.1-blue.svg)](https://github.com/chaeco/logger)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/测试-264%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+[![Tests](https://img.shields.io/badge/测试-281%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+
+[English](./README.md) · [安装](#安装) · [快速开始](#快速开始) · [API](#api) · [错误](#错误)
+
+<details open>
+<summary><strong>架构图 · 从日志调用到各个输出通道</strong></summary>
+
+```mermaid
+flowchart TD
+    Call["Logger.log"] --> Check{"达到日志级别且存在输出通道？"}
+    Check -->|否| Stop["跳过该条日志"]
+    Check -->|是| Entry["生成 LogEntry：合并上下文，按需脱敏 data"]
+    Entry --> Console["控制台格式化"]
+    Entry --> File["文件格式化与 FileManager"]
+    Entry --> Custom["自定义输出通道"]
+    File -->|直接写入| Writer["NodeWriter"]
+    File -->|缓冲| Queue["有容量上限的 AsyncQueue"]
+    Queue -->|批量写入| Writer
+    Writer --> Disk["日志文件、轮转与可选 gzip 压缩"]
+```
+
+日志依次发往已启用的控制台、文件和自定义输出通道。内置批量队列只用于文件写入。脱敏仅作用于 `data`，不处理消息正文或上下文。
+
+</details>
 
 **[English](./README.md) · [简体中文](./README.zh-CN.md) · [更新日志](./CHANGELOG.md) · [llms.txt](./llms.txt) · [AGENTS.md](./AGENTS.md)**
 
 ## 安装
+
+<details open>
+<summary>安装命令与运行环境</summary>
 
 ```bash
 npm install @chaeco/logger
@@ -23,10 +49,15 @@ npm install @chaeco/logger
 | 模块格式 | ESM（`import`）与 CommonJS（`require`）双构建 |
 | TypeScript | 自带类型定义，无需额外 `@types/*` 包 |
 
+</details>
+
 ## 快速开始
 
+<details open>
+<summary>创建实例、写入日志并关闭</summary>
+
 ```ts
-// quick-start.ts — 运行方式：npx tsx quick-start.ts
+// 保存为 quick-start.mjs，运行 node quick-start.mjs
 import { createLogger } from '@chaeco/logger'
 
 const log = createLogger({
@@ -46,11 +77,19 @@ await log.close() // 刷盘 + 释放文件描述符 + 关闭 transport
 
 日志目录在首次写入时创建；需要提前创建时调用 `log.init()`。包内还自带一个默认实例（`import { logger } from '@chaeco/logger'`，写入 `./logs`）；推荐使用 `createLogger()`，因为配置显式、便于测试注入。
 
+</details>
+
 ## API
+
+<details>
+<summary>构造方式、实例方法和类型</summary>
 
 运行时导出为 `Logger`、`createLogger`、`logger`；类型导出列在本节末尾。
 
 ### `new Logger(options?) => Logger`
+
+<details>
+<summary>指定日志实例配置</summary>
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
@@ -70,6 +109,9 @@ await log.close()
 
 #### 方法
 
+<details>
+<summary>日志写入、配置和生命周期</summary>
+
 | 签名 | 返回 | 抛出 | 说明 |
 |---|---|---|---|
 | `log(level, ...args)` | `void` | 不抛出 | 动态级别入口；先过级别过滤，再判断是否存在输出通道。 |
@@ -84,7 +126,7 @@ await log.close()
 | `configureErrorHandling(options)` | `void` | 不抛出 | 局部更新 `silent`、`onError`、`fallbackToConsole`。 |
 | `updateConfig(options)` | `Promise<void>` | 不会 reject | `level`、`console`、`errorHandling`、`format` 就地生效；`file` 与 `async` 会重建文件写入器。`name`、`transports`、`context`、`flushOnExit` 不生效。 |
 | `on(type, handler)` / `off(type, handler)` | `void` | 不抛出 | 事件类型：`levelChange`、`fileWriteError`、`error`、`drop`。handler 抛错会被隔离并打到 stderr。 |
-| `flush()` | `Promise<void>` | 不会 reject | 清空异步队列并调用 `transport.flush()`；实例仍可用。 |
+| `flush()` | `Promise<void>` | 不会 reject | 等待进行中的写入、尝试排空当前队列并调用 `transport.flush()`；实例仍可用。 |
 | `close()` | `Promise<void>` | 不会 reject | 刷盘、释放文件描述符、关闭 transport。终态：之后的日志调用直接返回。 |
 | `handleProcessSignals(signals?, timeoutMs?)` | `() => void`（卸载函数） | 不抛出 | 默认 `['SIGINT', 'SIGTERM']` 与 `1000` ms。收到信号先关闭，再重发同一信号以保留默认退出语义。 |
 | `getQueueStatus()` | `{ size, isWriting, degraded, dropped }` | 不抛出 | 未启用 `async.enabled` 时全为 0。 |
@@ -106,7 +148,14 @@ log.getQueueStatus() // { size: 0, isWriting: false, degraded: false, dropped: 0
 await log.close()
 ```
 
+</details>
+
+</details>
+
 ### `createLogger(options?) => Logger`
+
+<details>
+<summary>用工厂函数创建实例</summary>
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 |---|---|---|---|---|
@@ -124,7 +173,12 @@ log.warn('队列积压', { depth: 812 })
 await log.close()
 ```
 
+</details>
+
 ### `logger`
+
+<details>
+<summary>导入预设实例</summary>
 
 已配置 `name: 'app'`、`level: 'info'`、`file: { enabled: true, path: './logs', maxSize: 10485760, maxFiles: 30 }`、`console: { enabled: true, timestamp: true }`；不收参数，也不会抛出。
 
@@ -136,7 +190,12 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 它是共享单例，两个模块无法各自配置；脚本之外的场景请用 `createLogger()`。
 
+</details>
+
 ### 类型
+
+<details>
+<summary>选项、日志条目和输出接口</summary>
 
 | 类型 | 形态 |
 |---|---|
@@ -156,9 +215,19 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 每个选项的默认值与语义见 [docs/reference.md](docs/reference.md)。
 
+</details>
+
+</details>
+
 ## 行为
 
+<details>
+<summary>日志如何筛选、格式化与写入</summary>
+
 ### 日志参数形态
+
+<details>
+<summary>不同参数如何映射到条目字段</summary>
 
 | 调用 | `entry.message` | `entry.data` |
 |---|---|---|
@@ -172,7 +241,12 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 需要记住的推论：`Error` 作为**第二个**参数时落在 `data` 里，序列化结果是 `{}`，因为 `JSON.stringify` 看不到 `Error` 的自有可枚举属性。要记录 `message`、`name`、`stack`，把错误放在第一个参数（`log.error(err)`）。
 
+</details>
+
 ### 级别过滤
+
+<details>
+<summary>决定哪些日志通过阈值</summary>
 
 优先级由低到高：`debug` 0、`info` 1、`warn` 2、`error` 3、`silent` 999。当 `priority(调用级别) >= priority(配置级别)` 时输出。
 
@@ -181,7 +255,12 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 3. 未知级别字符串永不输出（`priority === undefined`），避免运行时脏数据变成 `NaN` 比较。
 4. 配置级别也是 `silent` 时，`log('silent', ...)` 不会被过滤——判断是 `>=`，它会以 `level: 'silent'` 写出。
 
+</details>
+
 ### 输出通道与顺序
+
+<details>
+<summary>控制台、文件和自定义输出</summary>
 
 同时通过级别过滤且至少存在一个输出通道时，按此顺序执行：构造 `LogEntry`（上下文、脱敏、可选调用点信息）→ 控制台 → 文件 → transport。
 
@@ -193,20 +272,35 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 没有任何输出通道时，日志条目连格式化都不会发生。单个 transport 抛错或 reject 只上报，不影响其它通道。
 
+</details>
+
 ### 控制台颜色
+
+<details>
+<summary>终端检测如何影响着色</summary>
 
 `console.colors` 不设置表示自动判断，在构造时解析一次：`NO_COLOR` 非空就关闭颜色，`FORCE_COLOR` 非空且不为 `0` 就强制开启，否则跟随 `process.stdout.isTTY`。空字符串取值被忽略。`colors: true` 总是着色、`colors: false` 永不着色，与 TTY 无关。JSON 模式永不着色，因为 ANSI 转义会破坏解析。
 
+</details>
+
 ### 文件轮转与 gzip
+
+<details>
+<summary>切换文件与压缩的触发条件</summary>
 
 1. 每次写入先检查本地日期；跨天会重新初始化到新一天的文件并执行一次清理。
 2. 再与 `maxSize` 比较：文件已有内容且 `当前大小 + 本次字节数 > maxSize` 时，先切新分片再写入。单条消息本身超过 `maxSize` 时会写进一个空文件，因此单文件最多超出一条消息的长度。
 3. 分片命名 `{filename}-{YYYY-MM-DD}.log`，之后是 `{filename}-{YYYY-MM-DD}.1.log`、`.2.log`；起始索引取当天已存在的最大分片，用一次 `readdir` 得到。
-4. 异步批次在 `writeBatch()` 里按同一边界切分，一个批次不会因为自身长度把文件撑爆。
+4. 异步批次和退出时的同步写入都按 UTF-8 字节数切分。旧分片还有数据时，连批次首行也会先检查剩余空间，不足就先轮转。
 5. gzip 只在清理阶段执行，触发点是初始化、轮转、跨天——没有定时器，也不会压缩当天的文件。对每个存在受管 `.log` 分片的历史日期，按索引顺序流式合并为 `{filename}-{date}.log.gz`（先合并已有归档，写入 `.log.gz.tmp`，再 `rename` 就位），只有 `rename` 成功后才删除原始分片。
 6. 按数量裁剪紧跟在压缩之后；未开启 `compress` 时直接在清理阶段执行。
 
+</details>
+
 ### 保留策略
+
+<details>
+<summary>过期文件的筛选方式</summary>
 
 | 配置 | 语义 |
 |---|---|
@@ -216,13 +310,18 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 “受管”指文件名匹配本写入器的前缀且符合完整的 `{YYYY-MM-DD}[.n].log[.gz]` 结构，因此 `app` 永远不会裁剪别的进程的 `app-pm1-…` 文件。
 
+</details>
+
 ### 异步队列：刷盘、溢出、熔断
+
+<details>
+<summary>批量写入、积压与故障恢复</summary>
 
 `async.enabled` 默认 `false`；关闭时每条日志都通过常驻文件描述符同步写入。
 
 | 触发点 | 时机 |
 |---|---|
-| 批量刷盘 | 队列长度达到 `batchSize`（默认 `200`） |
+| 批量刷盘 | 队列长度达到 `batchSize`（正整数，默认或非法值回退到 `200`） |
 | 定时刷盘 | 每 `flushInterval` 毫秒（默认 `500`），定时器已 `unref`，队列为空或正在停止时跳过 |
 | 溢出时刷盘 | 队列已满且 `block` 在等待时，非写入状态会尝试刷一次 |
 
@@ -240,18 +339,30 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 3. 连续失败达到 `failureThreshold`（默认 `10`）时熔断：`degraded` 变为 `true`，新日志不再重试而是直接丢弃。
 4. 定时器仍按 `flushInterval` 低频探测；一次成功刷盘就把 `consecutiveFailures` 归零并解除熔断。
 5. 退避时长为 `min(backoffBase * 2^(failures-1), backoffMax)`，默认基数 `50` ms、上限 `2000` ms。
-6. `dropped` 统计所有丢弃（`drop` 策略、熔断打开、`blockTimeout` 超时）。`drop` 事件在首次丢弃与之后每 1000 条时触发，`data` 为 `{ dropped: 总数 }`。
+6. `dropped` 统计所有丢弃（`drop` 策略、熔断打开、`blockTimeout` 超时或关闭重试耗尽）。`drop` 事件在首次丢弃与之后每 1000 条时触发，`data` 为 `{ dropped: 总数 }`。
 
-`close()` 会停掉定时器、拒绝新日志，并在有限次尝试内把队列刷空；残留日志以 `<n> unwritten messages were discarded on shutdown` 上报，context 为 `async_queue_stop`。
+`flush()` 等待正在写入的文件批次，并尝试写完调用时已入队的日志。它不等待后续日志，也不执行 `fsync`。写入失败请检查错误回调。
+
+`close()` 会停掉定时器、拒绝新日志，等当前批次结束后再有限次重试剩余写入；残留日志以 `<n> unwritten messages were discarded on shutdown` 上报，context 为 `async_queue_stop`。
+
+</details>
 
 ### 退出与信号刷盘
+
+<details>
+<summary>进程关闭前如何写出剩余日志</summary>
 
 1. 同时满足 `async.enabled`、`flushOnExit`（默认 `true`）、本实例自己持有 FileManager 时，每进程只注册一个 `process.once('exit')` 钩子；它同步清空队列并写入，不做重试。
 2. `flushOnExit: false`、`close()` 或子 logger 会把该实例从刷盘集合中移除。
 3. 显式 `process.exit()` 与未捕获异常同样会触发 `exit`，队列在进程结束前被刷盘。真正漏掉的是信号：`SIGINT` / `SIGTERM` / `SIGKILL` 不执行 `exit` 钩子。
 4. 信号场景请调用 `handleProcessSignals()`：它先摘掉自己的监听，让 `close()` 与 `timeoutMs`（默认 `1000`）竞速，然后重发信号，退出码与 pm2 行为保持不变。
 
+</details>
+
 ### 脱敏作用范围
+
+<details>
+<summary>可以隐藏哪些字段</summary>
 
 `format.redact` 在 `createLogEntry` 中执行一次，位于任何输出通道之前，并且**只处理 `data` 参数**。`message` 与 `context`（静态 `context` 与 `runWithContext` 字段）原样写出。
 
@@ -265,14 +376,24 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 | 开销 | 未配置 `redact` 时零拷贝。 |
 | 边界 | 深度超过 20 变成 `[Truncated: depth]`；真正的环变成 `[Circular]`；`Error` 变成 `{ name, message, stack }`；`Date` 保持原值。 |
 
+</details>
+
 ### 请求上下文
+
+<details>
+<summary>在异步调用间传递上下文</summary>
 
 1. `runWithContext(fields, fn)` 把字段写入作用域限定在 `fn` 的 `AsyncLocalStorage` 存储，`fn` 内部（含 `await` 之后）的日志都会带上它们。
 2. `new Logger({ context })` 提供静态字段。
 3. `getContext()` 先合并静态、再合并动态；`entry.context` 走同一合并逻辑，因此同名动态字段覆盖静态字段。
 4. 上下文在 JSON 输出中是 `context` 字段，在纯文本中是行尾序列化的对象；它不会被脱敏。
 
+</details>
+
 ### 多进程文件名
+
+<details>
+<summary>为每个进程区分日志文件</summary>
 
 | 配置 | 行为 |
 |---|---|
@@ -282,11 +403,23 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 于是每个进程只轮转、压缩、裁剪自己的文件，`maxFiles` 是按进程的预算（3 个 worker × `maxFiles: 7` = 最多 21 个文件）。共享同一批文件名不受支持：各进程各自维护 `currentFileSize`，分片能涨到 `maxSize` 的 2 倍，裁剪还会删掉别的进程正在写的文件。环境变量取值只保留 `[A-Za-z0-9_-]`。
 
+</details>
+
 ### 子 Logger
 
-`child(name)` 复制 `level`、`console`、`format`、`errorHandling`、`transports` 与静态 `context`，把名称设为 `parent:child`，并共享父级 `FileManager`、事件 handler 列表与调用点缓存。不继承的实例状态：子级的 `flushOnExit` 强制为 `false`（共享队列由父级的退出钩子刷盘）；对子级调用 `updateConfig({ file })` 会被忽略并打一条 stderr 警告，因为写入器属于父级。
+<details>
+<summary>子实例继承和共用的内容</summary>
+
+`child(name)` 复制 `level`、`console`、`format`、`errorHandling`、`transports` 与静态 `context`，把名称设为 `parent:child`，并共享父级 `FileManager`、事件 handler 列表与调用点缓存。不继承的实例状态：子级的 `flushOnExit` 强制为 `false`（共享队列由父级的退出钩子刷盘）；只有拥有者可以更改共享文件目的地或异步策略；对子级设置不支持的文件选项会打印警告。
+
+已创建的子级也会跟随父级文件目的地切换。子级可以单独禁用文件输出；关闭子级不会关闭共享 transport。关闭拥有者才会排空先前接收的写入并释放共享资源。队列容量不是正安全整数时回退为 5000。
+
+</details>
 
 ### 时间戳与 JSON
+
+<details>
+<summary>各输出通道的格式差异</summary>
 
 1. `entry.timestamp` 始终以 `YYYY-MM-DD HH:mm:ss.SSS` 生成。
 2. `format.timestampFormat` 只影响纯文本输出（文件与控制台的非 JSON 模式）对这些时间戳的重新渲染。可用令牌：`YYYY`、`MM`、`DD`、`HH`、`mm`、`ss`、`SSS`，同一令牌可以出现多次。JSON 输出始终保留原始的 `YYYY-MM-DD HH:mm:ss.SSS`。
@@ -295,7 +428,14 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 5. `format.maxMessageLength` 截断 `message` 与序列化后的 `data`，并追加 `…(+N chars)` 标记，因此截断结果会比上限略长。JSON 模式下 `data` 字段会被替换为这个截断字符串，保证整行仍可解析。
 6. `format.includeStack`（默认 `false`）解析调用点写入 `entry.file` / `entry.line`，会过滤内部帧，并按唯一短栈缓存（最多 1000 条）。它给每条日志都增加一次调用栈捕获，实测慢约 5 到 7 倍，见 [docs/performance.md](docs/performance.md)。
 
+</details>
+
+</details>
+
 ## 错误
+
+<details>
+<summary>出错场景与处理方式</summary>
 
 库不向外抛异常：内部失败统一上报到 `errorHandling.onError(error, context)`，并触发 `error` / `fileWriteError` 事件。默认 `errorHandling.silent: true` 时不打印任何 stderr；`silent: false` 时打印 `[Logger] <context>: <message>`，`fallbackToConsole: true` 时会额外重新打印失败的那条日志。
 
@@ -308,14 +448,19 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 | `file_write` — 写入错误或写入器已抛出的错误 | 某条日志写文件失败 | 触发 `fileWriteError` 与 `error` 事件，可选控制台降级。控制台与 transport 仍会收到该条目。 |
 | `file_write_sync` — 写入错误 | 退出钩子写入失败 | 退出阶段不重试，该行丢失。 |
 | `async_queue_flush` — 写入错误 | 批次刷盘失败 | 批次放回队列头部，按退避等待，连续失败达到 `failureThreshold` 时熔断。 |
-| `async_queue_stop` — `<n> unwritten messages were discarded on shutdown` | `close()` 结束时队列非空 | 日志丢失；频繁出现时调大 `flushInterval` 或调小 `batchSize`。 |
+| `async_queue_stop` — `<n> unwritten messages were discarded on shutdown` | `close()` 耗尽重试次数后丢弃剩余日志 | 日志丢失；先检查写入错误和磁盘吞吐。若刷新间隔过长造成积压，可缩短 `flushInterval`。 |
 | `transport_write` — 抛出的值 | `Transport.write()` 抛错或 reject | 该条目跳过这个 transport，其它通道继续。 |
 | `transport_flush` — 抛出的值 | `Transport.flush()` 抛错 | 上报，`flush()` 继续。 |
 | `transport_close` — 抛出的值 | `Transport.close()` 抛错 | 上报，`close()` 继续。 |
 
 有三类失败绕过 `errorHandling` 直接走 `console`：给子 logger 传 `file` 配置、`updateConfig` 期间 `FileManager.close()` 失败、用户的事件 handler 或 `onError` 回调自身抛错。它们用 `console.warn` / `console.error` 打印，不会被 `silent: true` 隐藏。
 
+</details>
+
 ## 兼容性
+
+<details>
+<summary>运行环境、模块格式与升级事项</summary>
 
 | 项目 | 取值 | 说明 |
 |---|---|---|
@@ -331,6 +476,9 @@ logger.info('脚本启动') // 写入 ./logs/app-YYYY-MM-DD.log，同时输出�
 
 ### 升级
 
+<details>
+<summary>默认选项和命名规则变更</summary>
+
 1.1.0 改了 4 个默认值；多数项目不用改代码，但这几项要逐条确认：
 
 - `format.includeStack` 默认 `false` — 依赖 `(file:line)` 就显式开启。
@@ -342,7 +490,14 @@ pm2 / cluster 用户：文件名现在带进程后缀（`app-pm0-2026-12-11.log`
 
 完整说明（含 before/after）：[docs/migration-1.1.md](docs/migration-1.1.md)。
 
+</details>
+
+</details>
+
 ## 文档
+
+<details>
+<summary>参数参考、示例与专题指南</summary>
 
 | 文件 | 内容 |
 |---|---|
@@ -353,7 +508,7 @@ pm2 / cluster 用户：文件名现在带进程后缀（`app-pm0-2026-12-11.log`
 | [docs/examples.md](docs/examples.md) | 每个特性一个可运行片段：脱敏、上下文、transport、生命周期。 |
 | [docs/performance.md](docs/performance.md) | 实测数字与对应开关（`npm run bench` 可复现）。 |
 | [docs/migration-1.1.md](docs/migration-1.1.md) | 1.0 → 1.1 升级检查清单与 before/after。 |
-| [AGENTS.md](AGENTS.md) | 仓库地图、命令、约定、自动化贡献者容易踩的坑。 |
+| [AGENTS.md](AGENTS.md) | 贡献规则与提交前检查要求。 |
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录。 |
 | [llms.txt](llms.txt) | 面向 LLM 的索引：快速事实、最小示例、逐导出 API 行、约束。 |
 | [llms-full.txt](llms-full.txt) | 由 `npm run docs:llms` 生成的上述全部文档合集。 |
@@ -364,6 +519,13 @@ pm2 / cluster 用户：文件名现在带进程后缀（`app-pm0-2026-12-11.log`
 
 `npm run docs:check` 会校验版本号、Node 版本、测试数量、废弃说法、相对链接、导出覆盖与生成的 `llms-full.txt`，CI 每次推送都会跑。
 
+</details>
+
 ## 许可证
 
+<details>
+<summary>授权协议与版权信息</summary>
+
 MIT © [chaeco](https://github.com/chaeco)
+
+</details>

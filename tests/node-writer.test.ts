@@ -177,6 +177,16 @@ describe('NodeWriter — write()', () => {
 // ─── writeBatch() ─────────────────────────────────────────────────────────────
 
 describe('NodeWriter — writeBatch()', () => {
+  it.each(['writeBatch', 'writeBatchSync'] as const)('%s 从半满的分片开始也按 UTF-8 字节轮转', async (method) => {
+    const w = new NodeWriter(makeOptions({ maxSize: 8 }))
+    w.init()
+    await w.write('start')
+    await w[method](['你', '好', '123456789', 'x'])
+    const base = path.join(TEST_DIR, 'app-' + getTodayDate())
+    const contents = ['', '.1', '.2', '.3'].map(suffix => fs.readFileSync(base + suffix + '.log', 'utf8'))
+    expect(contents).toEqual(['start\n', '你\n好\n', '123456789\n', 'x\n'])
+  })
+
   it('批量写入所有消息到文件', async () => {
     const w = new NodeWriter(makeOptions({ filename: 'batch' }))
     w.init()

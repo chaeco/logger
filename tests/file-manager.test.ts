@@ -240,6 +240,35 @@ describe('FileManager — 异步写入', () => {
 // ─── close() ─────────────────────────────────────────────────────────────────
 
 describe('FileManager — close()', () => {
+  it.each(['flush', 'close'] as const)('%s 等待已从队列取出但还未完成的批次', async (method) => {
+    const fm = new FileManager({ path: TEST_DIR }, { enabled: true, batchSize: 1, flushInterval: 60000 })
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const writer = (fm as unknown as { nodeWriter: NodeWriter }).nodeWriter
+    jest.spyOn(writer, 'writeBatch').mockReturnValueOnce(pending)
+    const write = fm.write('holding')
+    expect(fm.getQueueStatus()).toMatchObject({ size: 0, isWriting: true })
+    let finished = false
+    const barrier = fm[method]().then(() => { finished = true })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    const early = finished
+    release()
+    await Promise.all([write, barrier])
+    expect(early).toBe(false)
+    expect(fm.getQueueStatus().isWriting).toBe(false)
+  })
+
+  it('flush 可以完全处理超过 1000 个小批次的积压', async () => {
+    const fm = new FileManager({ path: TEST_DIR }, { enabled: true, batchSize: 1, flushInterval: 60000 })
+    const writer = (fm as unknown as { nodeWriter: NodeWriter }).nodeWriter
+    const write = jest.spyOn(writer, 'writeBatch').mockResolvedValue(undefined)
+    const writes = Array.from({ length: 1003 }, (_, i) => fm.write(String(i)))
+    await fm.flush()
+    await Promise.all(writes)
+    expect(write).toHaveBeenCalledTimes(1003)
+    expect(fm.getQueueStatus().size).toBe(0)
+  })
+
   it('close 时刷新异步队列', async () => {
     const fm = new FileManager(
       { path: TEST_DIR, filename: 'async-close' },

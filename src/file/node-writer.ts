@@ -89,31 +89,29 @@ export class NodeWriter {
     if (messages.length === 0) return
     this.checkDateRotation()
 
-    let buffer: string[] = []
-    let bufferBytes = 0
-
-    const flushBuffer = async (): Promise<void> => {
-      if (buffer.length === 0) return
-      // 与单条写入保持一致：先判断是否该换新文件
-      if (this.currentFileSize >= this.options.maxSize) this.rotateFile()
-      const content = buffer.join('\n') + '\n'
-      buffer = []
-      bufferBytes = 0
+    for (const content of this.splitBatch(messages)) {
       await this.appendToFileWithRetry(content)
     }
+  }
 
-    for (const message of messages) {
-      const bytes = Buffer.byteLength(message, 'utf8') + 1
-      // 已缓冲内容 + 新消息会超限 → 先落盘并开新文件
-      if (buffer.length > 0 && this.currentFileSize + bufferBytes + bytes > this.options.maxSize) {
-        await flushBuffer()
+  /**
+   * 两种刷盘路径共用字节边界，第一行也要计入现有分片的占用。
+   * 生成器在调用方写完上一块后才轮转；单行过大时保留完整一行。
+   */
+  private *splitBatch(messages: string[]): Generator<string> {
+    let start = 0
+    let bytes = this.currentFileSize
+    for (let i = 0; i < messages.length; i++) {
+      const next = Buffer.byteLength(messages[i], 'utf8') + 1
+      if (bytes > 0 && bytes + next > this.options.maxSize) {
+        if (start < i) yield messages.slice(start, i).join('\n') + '\n'
         this.rotateFile()
+        start = i
+        bytes = 0
       }
-      buffer.push(message)
-      bufferBytes += bytes
+      bytes += next
     }
-
-    await flushBuffer()
+    if (start < messages.length) yield messages.slice(start).join('\n') + '\n'
   }
 
   /** 释放文件描述符（同步版本，不等待压缩） */
@@ -142,12 +140,9 @@ export class NodeWriter {
     if (messages.length === 0) return
     try {
       this.checkDateRotation()
-      const content = messages.join('\n') + '\n'
-      const bytes = Buffer.byteLength(content, 'utf8')
-      if (this.currentFileSize > 0 && this.currentFileSize + bytes > this.options.maxSize) {
-        this.rotateFile()
+      for (const content of this.splitBatch(messages)) {
+        this.currentFileSize += this.writeAll(content)
       }
-      this.currentFileSize += this.writeAll(content)
     } catch (e) {
       this.report(e instanceof Error ? e : new Error(String(e)), 'file_write_sync')
     }

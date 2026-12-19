@@ -87,6 +87,21 @@ describe('AsyncQueue — enqueue & flush', () => {
 // ─── start / stop ─────────────────────────────────────────────────────────────
 
 describe('AsyncQueue — start & stop', () => {
+  it('stop 期间被唤醒的等待者不能向已关闭的队列写入', async () => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    const write = jest.fn().mockReturnValueOnce(pending).mockResolvedValue(undefined)
+    const q = new AsyncQueue(makeOptions({ queueSize: 1, batchSize: 2, overflowStrategy: 'block' }), write)
+    await q.enqueue('held')
+    const waiting = q.enqueue('waiting')
+    const closing = q.stop()
+    release()
+    await Promise.all([waiting, closing])
+    expect(q.size).toBe(0)
+    expect(q.droppedCount).toBe(1)
+    expect(write).toHaveBeenCalledTimes(1)
+  })
+
   it('stop 刷新剩余队列（不丢失消息）', async () => {
     const received: string[] = []
     const onFlush = jest.fn(async (msgs: string[]) => {
@@ -151,9 +166,18 @@ describe('AsyncQueue — start & stop', () => {
     })
     const q = new AsyncQueue(makeOptions({ batchSize: 1, flushInterval: 60000 }), onFlush)
     ;(q as any).queue.push('x')
-    await q.stop()
-    expect(spy).toHaveBeenCalled()
-    spy.mockRestore()
+    try {
+      await q.stop()
+      expect(spy).toHaveBeenCalled()
+      expect(q.size).toBe(0)
+      expect(q.droppedCount).toBe(1)
+      const attempts = onFlush.mock.calls.length
+      await q.stop()
+      expect(onFlush).toHaveBeenCalledTimes(attempts)
+      expect(q.droppedCount).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('stop 后 enqueue 被拒绝', async () => {

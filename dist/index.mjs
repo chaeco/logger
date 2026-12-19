@@ -129,30 +129,30 @@ class NodeWriter {
         if (messages.length === 0)
             return;
         this.checkDateRotation();
-        let buffer = [];
-        let bufferBytes = 0;
-        const flushBuffer = async () => {
-            if (buffer.length === 0)
-                return;
-            // 与单条写入保持一致：先判断是否该换新文件
-            if (this.currentFileSize >= this.options.maxSize)
-                this.rotateFile();
-            const content = buffer.join('\n') + '\n';
-            buffer = [];
-            bufferBytes = 0;
+        for (const content of this.splitBatch(messages)) {
             await this.appendToFileWithRetry(content);
-        };
-        for (const message of messages) {
-            const bytes = Buffer.byteLength(message, 'utf8') + 1;
-            // 已缓冲内容 + 新消息会超限 → 先落盘并开新文件
-            if (buffer.length > 0 && this.currentFileSize + bufferBytes + bytes > this.options.maxSize) {
-                await flushBuffer();
-                this.rotateFile();
-            }
-            buffer.push(message);
-            bufferBytes += bytes;
         }
-        await flushBuffer();
+    }
+    /**
+     * 两种刷盘路径共用字节边界，第一行也要计入现有分片的占用。
+     * 生成器在调用方写完上一块后才轮转；单行过大时保留完整一行。
+     */
+    *splitBatch(messages) {
+        let start = 0;
+        let bytes = this.currentFileSize;
+        for (let i = 0; i < messages.length; i++) {
+            const next = Buffer.byteLength(messages[i], 'utf8') + 1;
+            if (bytes > 0 && bytes + next > this.options.maxSize) {
+                if (start < i)
+                    yield messages.slice(start, i).join('\n') + '\n';
+                this.rotateFile();
+                start = i;
+                bytes = 0;
+            }
+            bytes += next;
+        }
+        if (start < messages.length)
+            yield messages.slice(start).join('\n') + '\n';
     }
     /** 释放文件描述符（同步版本，不等待压缩） */
     close() {
@@ -180,12 +180,9 @@ class NodeWriter {
             return;
         try {
             this.checkDateRotation();
-            const content = messages.join('\n') + '\n';
-            const bytes = Buffer.byteLength(content, 'utf8');
-            if (this.currentFileSize > 0 && this.currentFileSize + bytes > this.options.maxSize) {
-                this.rotateFile();
+            for (const content of this.splitBatch(messages)) {
+                this.currentFileSize += this.writeAll(content);
             }
-            this.currentFileSize += this.writeAll(content);
         }
         catch (e) {
             this.report(e instanceof Error ? e : new Error(String(e)), 'file_write_sync');
@@ -588,6 +585,9 @@ function escapeRegExp(text) {
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function positiveSize(value, fallback) {
+    return value !== undefined && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
 /**
  * 异步写入队列 - 批量缓冲日志消息，按批次大小或定时间隔写入。
  *
@@ -613,8 +613,8 @@ class AsyncQueue {
         this.dropped = 0;
         this.options = {
             enabled: options.enabled ?? true,
-            queueSize: options.queueSize ?? 5000,
-            batchSize: options.batchSize ?? 200,
+            queueSize: positiveSize(options.queueSize, 5000),
+            batchSize: positiveSize(options.batchSize, 200),
             flushInterval: options.flushInterval ?? 500,
             overflowStrategy: options.overflowStrategy ?? 'block',
             failureThreshold: options.failureThreshold ?? 10,
@@ -646,7 +646,7 @@ class AsyncQueue {
     }
     /** 启动定时刷新器 */
     start() {
-        if (this.flushTimer)
+        if (this.flushTimer || this.isStopping)
             return;
         this.flushTimer = setInterval(() => {
             if (this.isStopping || this.queue.length === 0)
@@ -668,7 +668,7 @@ class AsyncQueue {
         }
         const deadline = Date.now() + this.options.blockTimeout;
         while (this.queue.length >= this.options.queueSize) {
-            if (this.options.overflowStrategy === 'drop') {
+            if (this.isStopping || this.options.overflowStrategy === 'drop') {
                 this.recordDrop();
                 return;
             }
@@ -694,8 +694,13 @@ class AsyncQueue {
                 }
             }
         }
+        // 等待空位期间可能已关闭或熔断，此时不能向无人消费的队列追加。
+        if (this.isStopping || this.degraded) {
+            this.recordDrop();
+            return;
+        }
         this.queue.push(message);
-        if (this.queue.length >= this.options.batchSize) {
+        if (!this.isWriting && this.queue.length >= this.options.batchSize) {
             await this.flush();
         }
     }
@@ -704,9 +709,32 @@ class AsyncQueue {
      * @returns 是否成功（队列为空也视为成功）
      */
     async flush() {
+        if (this.inFlight)
+            return this.inFlight;
         if (this.isWriting || this.queue.length === 0)
             return this.queue.length === 0;
         this.isWriting = true;
+        this.inFlight = this.writeBatch();
+        try {
+            return await this.inFlight;
+        }
+        finally {
+            this.inFlight = undefined;
+            this.isWriting = false;
+        }
+    }
+    /** 只等待调用时已入队的批次；持续到达的新日志不能无限拖延 flush。 */
+    async drain() {
+        const batches = Math.ceil(this.queue.length / this.options.batchSize);
+        if (this.inFlight && !(await this.inFlight))
+            return;
+        for (let i = 0; i < batches && this.queue.length; i++) {
+            // 不在这里立即重试，失败批次已回队，交给定时器或 stop 的有限重试。
+            if (!(await this.flush()))
+                return;
+        }
+    }
+    async writeBatch() {
         const messages = this.queue.splice(0, this.options.batchSize);
         try {
             await this.onFlush(messages);
@@ -723,17 +751,20 @@ class AsyncQueue {
             this.reportFailure(error);
             return false;
         }
-        finally {
-            this.isWriting = false;
-        }
     }
     /** 停止定时器并持续刷新直到队列完全清空 */
-    async stop() {
+    stop() {
+        return (this.stopping ?? (this.stopping = this.stopOnce()));
+    }
+    async stopOnce() {
         if (this.flushTimer) {
             clearInterval(this.flushTimer);
             this.flushTimer = undefined;
         }
         this.isStopping = true;
+        // 正在写的批次可能失败并退回队列；其结果确定后再计算重试预算。
+        if (this.inFlight)
+            await this.inFlight;
         // 循环直到队列彻底清空（每次最多写 batchSize 条）。
         // 若 onFlush 持续失败，flush() 会将消息退回队列，此处设置最大重试轮次防止死循环。
         const maxAttempts = Math.ceil(this.queue.length / this.options.batchSize) + 3;
@@ -752,7 +783,12 @@ class AsyncQueue {
             }
         }
         if (this.queue.length > 0) {
-            this.onError(new Error(`${this.queue.length} unwritten messages were discarded on shutdown`), 'async_queue_stop');
+            // 关停已耗尽重试预算。先释放队列，重复 stop 时不能再次发送或重复计数。
+            const discarded = this.queue.length;
+            this.queue.length = 0;
+            for (let i = 0; i < discarded; i++)
+                this.recordDrop();
+            this.onError(new Error(`${discarded} unwritten messages were discarded on shutdown`), 'async_queue_stop');
         }
     }
     /**
@@ -860,9 +896,14 @@ const REINIT_INTERVAL_MS = 1000;
  * @internal
  */
 class FileManager {
-    constructor(options = {}, asyncOptions, reporter, onDrop) {
+    constructor(options = {}, asyncOptions, reporter, onDrop, predecessor) {
         this.isInitialized = false;
         this.lastInitAttempt = 0;
+        this.activeWrites = new Set();
+        if (predecessor)
+            this.ready = predecessor.then(() => {
+                this.ready = undefined;
+            });
         this.onDrop = onDrop;
         this.reporter =
             reporter ??
@@ -886,24 +927,13 @@ class FileManager {
         };
         this.nodeWriter = new NodeWriter(this.options, this.reporter);
         if (asyncOptions?.enabled) {
-            const ao = {
-                enabled: asyncOptions.enabled,
-                queueSize: asyncOptions.queueSize ?? 5000,
-                batchSize: asyncOptions.batchSize ?? 200,
-                flushInterval: asyncOptions.flushInterval ?? 500,
-                overflowStrategy: asyncOptions.overflowStrategy ?? 'block',
-                failureThreshold: asyncOptions.failureThreshold ?? 10,
-                backoffBase: asyncOptions.backoffBase ?? 50,
-                backoffMax: asyncOptions.backoffMax ?? 2000,
-                blockTimeout: asyncOptions.blockTimeout ?? 5000,
-            };
-            this.asyncQueue = new AsyncQueue(ao, (msgs) => this.nodeWriter.writeBatch(msgs), (error, context) => this.reporter(error, context), this.onDrop);
+            this.asyncQueue = new AsyncQueue(asyncOptions, (msgs) => this.writeReadyBatch(msgs), (error, context) => this.reporter(error, context), this.onDrop);
             this.asyncQueue.start();
         }
     }
     /** 提前初始化（可选，首次写入时也会自动初始化） */
     init() {
-        if (this.isInitialized)
+        if (this.isInitialized || this.ready)
             return;
         try {
             this.nodeWriter.init();
@@ -918,38 +948,53 @@ class FileManager {
         }
     }
     async write(message) {
-        if (!this.options.enabled)
+        if (!this.options.enabled || this.closing)
             return;
-        if (!this.isInitialized) {
-            const now = Date.now();
-            if (this.initError && now - this.lastInitAttempt < REINIT_INTERVAL_MS) {
-                // 刚失败过：别再撞墙，直接丢弃（错误已经上报过一次）
-                return;
-            }
-            this.lastInitAttempt = now;
-            this.initError = undefined;
-            this.isInitialized = false;
-            this.init();
-            if (this.initError)
-                return;
+        const write = this.writeAccepted(message);
+        this.activeWrites.add(write);
+        try {
+            await write;
         }
+        finally {
+            this.activeWrites.delete(write);
+        }
+    }
+    async writeAccepted(message) {
         if (this.asyncQueue) {
+            // 容量限制和丢弃统计在调用时生效；不能在切换屏障之外堆积未计数的日志。
+            if (!this.ready && !this.ensureInitialized())
+                return;
             await this.asyncQueue.enqueue(message);
             return;
         }
-        await this.nodeWriter.write(message);
+        if (this.ready)
+            await this.ready;
+        if (this.ensureInitialized())
+            await this.nodeWriter.write(message);
     }
-    /** 把队列中剩余消息全部刷到磁盘 */
+    async writeReadyBatch(messages) {
+        if (this.ready)
+            await this.ready;
+        if (!this.ensureInitialized())
+            throw this.initError;
+        await this.nodeWriter.writeBatch(messages);
+    }
+    ensureInitialized() {
+        if (this.isInitialized)
+            return true;
+        const now = Date.now();
+        // 初始化失败时限制重试频率，避免磁盘故障时每条日志都触发一次重试。
+        if (this.initError && now - this.lastInitAttempt < REINIT_INTERVAL_MS)
+            return false;
+        this.lastInitAttempt = now;
+        this.initError = undefined;
+        this.init();
+        return this.isInitialized;
+    }
+    /** 等待当前批次，尝试排空调用时已入队的消息；写入失败时保留队列。 */
     async flush() {
-        if (!this.asyncQueue)
-            return;
-        let guard = 0;
-        while (this.asyncQueue.size > 0 && guard < 1000) {
-            const ok = await this.asyncQueue.flush();
-            if (!ok)
-                break;
-            guard++;
-        }
+        await Promise.allSettled([...this.activeWrites]);
+        await this.asyncQueue?.drain();
     }
     /** 获取当前文件配置（只读），供 child logger 复制时使用 */
     getOptions() {
@@ -960,7 +1005,14 @@ class FileManager {
         return this.asyncOptions;
     }
     /** 关闭存储，刷新剩余队列并释放文件句柄 */
-    async close() {
+    close() {
+        return (this.closing ?? (this.closing = this.closeAccepted()));
+    }
+    async closeAccepted() {
+        // 已接收但正等待队列空位、磁盘重试或前一代释放的写入，均属于本代。
+        if (this.ready)
+            await this.ready;
+        await Promise.allSettled([...this.activeWrites]);
         await this.asyncQueue?.stop();
         // 等待后台压缩完成，避免退出时留下 .tmp / .bak 残留
         await this.nodeWriter.closeAsync();
@@ -1418,7 +1470,7 @@ class LogFormatter {
  * 字段脱敏工具。
  *
  * 日志里最常见的合规事故是「把用户密码 / 令牌 / 身份证号原样落盘」。
- * 这里提供按路径匹配的脱敏，路径支持 `*` 通配任意层级。
+ * 这里提供按路径匹配的脱敏，路径中的 `*` 只匹配一段（包括数组下标）。
  * @internal
  */
 const REDACTED = '[REDACTED]';
@@ -1543,6 +1595,15 @@ function detectColorSupport() {
  * 仅支持 Node.js 运行时。
  */
 class Logger {
+    get ownsFileManager() {
+        return !this.fileOwner && this.ownsLocalFileManager;
+    }
+    get fileManager() {
+        return this.fileOwner ? this.fileOwner.localFileManager : this.localFileManager;
+    }
+    get fileEnabled() {
+        return this.fileEnabledOverride ?? this.fileOwner?.fileEnabled ?? true;
+    }
     constructor(options = {}, sharedFileManager) {
         this.callerInfoHelper = new CallerInfoHelper();
         this.eventHandlers = new Map();
@@ -1578,16 +1639,16 @@ class Logger {
         };
         this.level = options.level ?? 'info';
         this.name = options.name;
-        this.ownsFileManager = !sharedFileManager;
-        this.fileEnabled = options.file?.enabled ?? true;
+        this.ownsLocalFileManager = !sharedFileManager;
+        this.fileEnabledOverride = options.file?.enabled;
         this.transports = options.transports ? [...options.transports] : [];
         this.staticContext = options.context;
         this.flushOnExit = options.flushOnExit ?? true;
         if (sharedFileManager) {
-            this.fileManager = sharedFileManager;
+            this.localFileManager = sharedFileManager;
         }
         else if (options.file?.enabled !== false) {
-            this.fileManager = new FileManager(options.file, options.async, this.reportError, this.handleDrop);
+            this.localFileManager = new FileManager(options.file, options.async, this.reportError, this.handleDrop);
         }
         this.consoleEnabled = options.console?.enabled ?? true;
         this.formatter = new LogFormatter({
@@ -1614,6 +1675,8 @@ class Logger {
     }
     // ─── 初始化 ──────────────────────────────────────────────
     init() {
+        if (this.closed || this.fileOwner?.closed)
+            return;
         this.fileManager?.init();
     }
     // ─── 核心日志方法 ─────────────────────────────────────────
@@ -1634,7 +1697,7 @@ class Logger {
      * 同时配合 `levelEnabled()` 可以避免构造昂贵的日志参数。
      */
     log(level, ...args) {
-        if (this.closed)
+        if (this.closed || this.fileOwner?.closed)
             return;
         if (!this.shouldLog(level))
             return;
@@ -1694,6 +1757,8 @@ class Logger {
             this.errorHandling.fallbackToConsole = options.fallbackToConsole;
     }
     async updateConfig(options) {
+        if (this.closed || this.fileOwner?.closed)
+            return;
         if (options.level !== undefined)
             this.setLevel(options.level);
         if (options.console !== undefined) {
@@ -1707,60 +1772,42 @@ class Logger {
             this.configureErrorHandling(options.errorHandling);
         if (options.format)
             this.configureFormat(options.format);
-        const asyncChanged = options.async !== undefined;
-        if (options.file !== undefined) {
-            this.fileEnabled = options.file.enabled ?? this.fileEnabled;
-            if (!this.ownsFileManager) {
-                // child logger 共享父级 FileManager，文件配置变更不生效
-                if (options.file.enabled !== false) {
-                    console.warn('@chaeco/logger: updateConfig file options ignored for child logger (shares parent FileManager)');
-                }
+        if (!options.file && !options.async)
+            return;
+        if (options.file?.enabled !== undefined)
+            this.fileEnabledOverride = options.file.enabled;
+        if (!this.ownsFileManager) {
+            if (options.file && options.file.enabled !== false) {
+                console.warn('@chaeco/logger: updateConfig file options ignored for child logger (shares parent FileManager)');
             }
-            else if (options.file.enabled === false) {
-                if (this.fileManager) {
-                    try {
-                        await this.fileManager.close();
-                    }
-                    catch (e) {
-                        console.warn('@chaeco/logger: Failed to close FileManager while disabling file output:', e instanceof Error ? e.message : String(e));
-                    }
-                    pendingFlushers.delete(this.fileManager);
-                    this.fileManager = undefined;
-                }
-            }
-            else {
-                // 文件配置变更时重建 FileManager（路径/轮转/压缩/异步策略）
-                if (this.fileManager) {
-                    try {
-                        await this.fileManager.close();
-                    }
-                    catch (e) {
-                        console.warn('@chaeco/logger: Failed to close previous FileManager while applying file config changes:', e instanceof Error ? e.message : String(e));
-                    }
-                    pendingFlushers.delete(this.fileManager);
-                }
-                const mergedFile = { ...this.fileManager?.getOptions(), ...options.file };
-                const mergedAsync = options.async ?? this.fileManager?.getAsyncOptions();
-                this.fileManager = new FileManager(mergedFile, mergedAsync, this.reportError, this.handleDrop);
-                if (mergedAsync?.enabled && this.flushOnExit)
-                    registerExitFlush(this.fileManager);
-            }
+            return;
         }
-        else if (asyncChanged && this.ownsFileManager && this.fileManager) {
-            // 只改异步策略：用现有文件配置重建
-            const mergedAsync = { ...this.fileManager.getAsyncOptions(), ...options.async };
-            const fileOptions = this.fileManager.getOptions();
-            try {
-                await this.fileManager.close();
-            }
-            catch (e) {
-                console.warn('@chaeco/logger: Failed to close FileManager while applying async config changes:', e instanceof Error ? e.message : String(e));
-            }
-            pendingFlushers.delete(this.fileManager);
-            this.fileManager = new FileManager(fileOptions, mergedAsync, this.reportError, this.handleDrop);
+        const previous = this.localFileManager;
+        if (!previous && !options.file)
+            return;
+        // 先确定每条日志的归属；新写入器等待旧写入器完全关闭再访问文件，
+        // 同一路径连续切换异步策略时也不能出现两个并行轮转的文件句柄。
+        const retired = previous
+            ? previous
+                .close()
+                .catch((e) => {
+                console.warn('@chaeco/logger: Failed to close previous FileManager:', e);
+            })
+                .finally(() => pendingFlushers.delete(previous))
+            : this.retirement;
+        this.retirement = retired;
+        if (this.fileEnabled) {
+            const mergedAsync = { ...previous?.getAsyncOptions(), ...options.async };
+            this.localFileManager = new FileManager({ ...previous?.getOptions(), ...options.file }, mergedAsync, this.reportError, this.handleDrop, retired);
             if (mergedAsync.enabled && this.flushOnExit)
-                registerExitFlush(this.fileManager);
+                registerExitFlush(this.localFileManager);
         }
+        else {
+            this.localFileManager = undefined;
+        }
+        await retired;
+        if (this.retirement === retired)
+            this.retirement = undefined;
     }
     // ─── 事件 ────────────────────────────────────────────────
     on(type, handler) {
@@ -1793,17 +1840,11 @@ class Logger {
             context: this.staticContext,
             flushOnExit: false,
         };
-        const fmOpts = this.fileManager?.getOptions();
-        if (this.fileManager && fmOpts) {
-            // 注意：child logger 与父级共享同一个 FileManager（见下方 new Logger(opts, this.fileManager)），
-            // 这里的 file 配置仅用于让子级携带配置信息，实际写入路径/轮转/压缩均由共享的父级 FileManager 决定。
-            opts.file = { ...fmOpts, enabled: true };
-            opts.async = this.fileManager.getAsyncOptions();
-        }
-        else {
-            opts.file = { enabled: false };
-        }
-        const child = new Logger(opts, this.fileManager);
+        // 不复制拥有者的文件句柄。即使父级尚未开启文件，旧子级也会看到之后的新目的地。
+        opts.file = { enabled: false };
+        const child = new Logger(opts);
+        child.fileOwner = this.fileOwner ?? this;
+        child.fileEnabledOverride = this.fileOwner ? this.fileEnabledOverride : undefined;
         // 共享事件总线与调用点缓存：子级的问题父级也能收到，缓存不重复占内存
         child.eventHandlers = this.eventHandlers;
         child.callerInfoHelper = this.callerInfoHelper;
@@ -1812,7 +1853,11 @@ class Logger {
     // ─── 生命周期 ────────────────────────────────────────────
     /** 把缓冲中的日志全部刷到磁盘 */
     async flush() {
-        await this.fileManager?.flush();
+        if (this.closed || this.fileOwner?.closed)
+            return;
+        const retirement = (this.fileOwner ?? this).retirement;
+        const writer = this.fileManager;
+        await Promise.all([retirement, writer?.flush()]);
         for (const transport of this.transports) {
             try {
                 await transport.flush?.();
@@ -1822,10 +1867,17 @@ class Logger {
             }
         }
     }
-    async close() {
-        if (this.closed)
-            return;
+    close() {
+        if (this.closing)
+            return this.closing;
         this.closed = true;
+        this.closing = this.closeResources();
+        return this.closing;
+    }
+    async closeResources() {
+        // 子级只关闭自身日志入口；文件和 transport 都由它们的拥有者释放。
+        if (this.fileOwner)
+            return;
         if (this.fileManager && this.ownsFileManager) {
             try {
                 await this.fileManager.close();
@@ -1835,6 +1887,8 @@ class Logger {
             }
             pendingFlushers.delete(this.fileManager);
         }
+        if (this.retirement)
+            await this.retirement;
         for (const transport of this.transports) {
             try {
                 await transport.close?.();

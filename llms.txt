@@ -6,7 +6,7 @@ Machine-readable entry point. Every fact below is verified against `src/` and `d
 ## Quick facts
 
 - Package: `@chaeco/logger`
-- Version: 1.1.0 (MIT)
+- Version: 1.1.1 (MIT)
 - Runtime dependencies: none (zero dependencies; `dependencies` is absent from `package.json`)
 - Node: `>= 18` (`engines.node`); TypeScript compiles to `ES2020` with `lib: ["ES2020"]`
 - Module format: dual build — `import` resolves to `dist/index.mjs` (ESM), `require` to `dist/index.js` (CJS), types at `dist/index.d.ts`
@@ -42,7 +42,7 @@ await log.close()
 - [docs/architecture.mmd](docs/architecture.mmd): Mermaid class diagram of Logger / FileManager / AsyncQueue / NodeWriter / Transport.
 - [docs/layers.mmd](docs/layers.mmd): Mermaid layering diagram of the four source folders.
 - [docs/log-flow.mmd](docs/log-flow.mmd): Mermaid flow of one log call from API to disk, including the circuit-breaker branch.
-- [CHANGELOG.md](CHANGELOG.md): released changes per version; 1.1.0 is the current entry.
+- [CHANGELOG.md](CHANGELOG.md): released changes per version; 1.1.1 is the current entry.
 
 ## API
 
@@ -66,7 +66,7 @@ Runtime exports:
 - `configureErrorHandling(options: ErrorHandlingOptions): void` — partial update of `silent` / `onError` / `fallbackToConsole`.
 - `updateConfig(options: LoggerOptions): Promise<void>` — runtime reconfiguration; `file` and `async` rebuild the file writer, `name` / `transports` / `context` / `flushOnExit` are not applied.
 - `on(type: LoggerEventType, handler: LoggerEventHandler): void` / `off(...)` — subscribe/unsubscribe to `levelChange`, `fileWriteError`, `error`, `drop`.
-- `flush(): Promise<void>` — write buffered lines to disk, instance stays usable.
+- `flush(): Promise<void>` — await the in-flight batch, attempt to drain already queued lines, then flush transports. No fsync; the instance stays usable.
 - `close(): Promise<void>` — final: flush, release the file descriptor, close transports; later log calls are ignored.
 - `handleProcessSignals(signals?: NodeJS.Signals[], timeoutMs?: number): () => void` — flush before the default signal exit, returning an uninstall function.
 - `getQueueStatus(): { size: number; isWriting: boolean; degraded: boolean; dropped: number }` — async queue health; all zeros when `async.enabled` is not set.
@@ -79,6 +79,7 @@ Type exports:
 - `interface FileOptions` — `enabled`, `path`, `maxSize`, `maxFiles`, `filename`, `maxAge`, `compress`, `retryCount`, `retryDelay`, `splitByProcess`.
 - `interface ConsoleOptions` — `enabled`, `colors`, `timestamp`.
 - `interface FormatOptions` — `enabled`, `timestampFormat`, `formatter`, `includeStack`, `includeName`, `json`, `jsonIndent`, `redact`, `maxMessageLength`.
+- Existing child loggers follow file destination updates; child close does not release shared transports. Only the owner closes shared resources. Non-positive or non-safe-integer queue capacities use 5000.
 - `interface AsyncWriteOptions` — `enabled`, `queueSize`, `batchSize`, `flushInterval`, `overflowStrategy`, `failureThreshold`, `backoffBase`, `backoffMax`, `blockTimeout`.
 - `interface ErrorHandlingOptions` — `silent`, `onError`, `fallbackToConsole`.
 - `interface LogEntry` — `level`, `message`, `timestamp`, `name?`, `file?`, `line?`, `data?`, `context?`; handed to `formatter` and `transports`.
@@ -97,5 +98,5 @@ Type exports:
 - Async mode is not lossless by design: `overflowStrategy: 'drop'`, the circuit breaker (`failureThreshold`), and `blockTimeout` all discard lines. Drops are bounded and countable via `drop` events and `getQueueStatus().dropped`.
 - `format.redact` applies to the `data` argument only. `message` and `context` are written verbatim.
 - Rotation is size-based plus a local-midnight date roll; there is no hourly/time-based rotation and no external logrotate integration.
-- `close()` is final: later log calls return immediately, whether or not async writes are enabled.
+- `close()` awaits the active file batch and retries remaining writes a bounded number of times. It is final: later log calls return immediately, whether or not async writes are enabled.
 - `child()` shares state inside one process only; it does not cross process or worker-thread boundaries.

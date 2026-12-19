@@ -4,11 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Logger — Node.js 高性能日志库</title>
-  <meta name="description" content="Logger：功能丰富的 Node.js 日志库。文件轮转、gzip 压缩、异步批量写入、子 logger、事件钩子与 264 个测试覆盖。" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0f14'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='18' font-weight='700' fill='%2334d399' text-anchor='middle'%3E%25%3C/text%3E%3C/svg%3E" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap" rel="stylesheet" />
+  <meta name="description" content="Logger：功能丰富的 Node.js 日志库。文件轮转、gzip 压缩、异步批量写入、子 logger、事件钩子与 281 个测试覆盖。" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23102821'/%3E%3Ctext x='16' y='23' font-family='monospace' font-size='18' font-weight='700' fill='%237cebb1' text-anchor='middle'%3E%25%3C/text%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -23,18 +20,22 @@
     <div class="nav__inner">
       <a class="brand" href="#top">
         <span class="brand__mark" aria-hidden="true">%</span>
-        <span class="brand__name">logger</span>
+        <span class="brand__org">Chaeco /</span> <span class="brand__name">logger</span>
       </a>
       <nav class="nav__links" aria-label="页面导航">
-        <a href="#why">为什么</a>
+        <a href="#why">选用</a>
         <a href="#features">特性</a>
         <a href="#demo">用法</a>
-        <a href="#queue">异步队列</a>
+        <a href="#queue">队列</a>
         <a href="#changes">更新</a>
         <a href="#install">安装</a>
       </nav>
-      <a class="nav__lang" href="en/index.html" hreflang="en" aria-label="English version">EN</a>
-      <a class="btn btn--solid nav__cta" href="#install">开始使用</a>
+      <div class="nav__tools">
+        <a href="https://github.com/chaeco/logger/blob/main/README.zh-CN.md">文档</a>
+        <a href="https://github.com/chaeco/logger">GitHub</a>
+        <a class="nav__lang" href="en/index.html" hreflang="en" aria-label="English version">EN</a>
+        <button type="button" data-theme-toggle>浅色</button>
+      </div>
     </div>
   </header>
 
@@ -44,24 +45,24 @@
     <section class="hero" id="top">
       <div class="hero__inner">
         <div class="hero__copy">
-          <p class="eyebrow reveal">Node.js · 高性能 · 生产就绪</p>
+          <p class="eyebrow">Node.js ≥ 18 · 零运行时依赖</p>
           <h1 class="hero__title">
-            <span class="line"><span class="word">日志，</span></span>
-            <span class="line"><span class="word accent">不丢一行</span></span>
+            <span class="line"><span class="word">每次请求，</span></span>
+            <span class="line"><span class="word accent">有迹可循。</span></span>
           </h1>
-          <p class="hero__lead reveal">文件轮转、gzip 压缩、异步批量写入、字段脱敏与请求上下文——为 Node.js 服务打造的生产级日志库。队列写不进去时自动熔断降级，不会把服务拖死。</p>
-          <div class="hero__actions reveal">
-            <a class="btn btn--solid" href="#install">npm install @chaeco/logger</a>
-            <a class="btn btn--ghost" href="#demo">看用法 ↓</a>
+          <p class="hero__lead">把请求 ID 带到每条日志，只对指定的数据字段脱敏。控制台、轮转文件和自定义输出共用同一条记录。</p>
+          <div class="hero__actions">
+            <a class="btn btn--solid" href="#install">安装 logger ↓</a>
+            <a class="btn btn--ghost" href="#demo">查看代码</a>
           </div>
         </div>
 
-        <div class="terminal reveal" aria-label="Logger 演示终端">
+        <div class="terminal" aria-label="Logger 演示终端">
           <div class="terminal__bar">
             <span class="terminal__dot" aria-hidden="true"></span>
             <span class="terminal__dot" aria-hidden="true"></span>
             <span class="terminal__dot" aria-hidden="true"></span>
-            <span class="terminal__title">app.log — 异步队列</span>
+            <span class="terminal__title">api-service</span>
           </div>
           <div class="terminal__body">
             <pre class="terminal__code" id="terminalCode"><code></code></pre>
@@ -73,22 +74,21 @@
               <div class="terminal__row"><span class="tok-comment">-- 结果</span></div>
               <div class="terminal__row terminal__result" id="termResult"></div>
             </div>
-            <div class="terminal__caret" id="terminalCaret" aria-hidden="true">█</div>
+            <div class="terminal__controls">
+              <span data-position aria-live="polite"></span>
+              <button type="button" data-next>下个示例 →</button>
+            </div>
           </div>
         </div>
-      </div>
-      <div class="hero__scroll-hint" aria-hidden="true">
-        <span>向下滚动</span>
-        <span class="hero__scroll-line"></span>
       </div>
     </section>
 
     <script type="application/json" id="terminalSteps">
     [
       {
-        "code": "logger.info('Application started')\nlogger.warn('Warning detected', { code: 4001 })\nlogger.error(new Error('Database connection failed'))",
+        "code": "const logger = createLogger({ name: 'api-service', file: { filename: 'api-service' }, async: { enabled: true } })\nlogger.info('Application started')\nlogger.warn('Warning detected', { code: 4001 })\nlogger.error(new Error('Database connection failed'))",
         "sql":    "[2026-12-11 12:00:00.123] [api-service] INFO   Application started",
-        "params": "→ logs/app.log（自动建目录）",
+        "params": "→ logs/api-service-2026-12-11.log（自动建目录）",
         "result": "3 条写入 · 0 丢失"
       },
       {
@@ -98,10 +98,10 @@
         "result": "子 logger · 同进程共享文件写入"
       },
       {
-        "code": "logger.on('fileWriteError', (e) => { alert(e.error?.message) })\nawait logger.close()",
+        "code": "logger.on('fileWriteError', (e) => { console.error(e.error?.message) })\nawait logger.close()",
         "sql":    "flush 异步队列 → 关闭文件句柄",
         "params": "SIGTERM 时调用",
-        "result": "缓冲日志全部落盘"
+        "result": "等待在写批次，不保证介质持久化"
       }
     ]
     </script>
@@ -110,16 +110,16 @@
     <section class="facts" aria-label="Logger 关键事实">
       <div class="facts__inner">
         <div class="fact">
-          <span class="fact__value" data-count="5">5</span>
-          <span class="fact__label">日志级别（debug→error）</span>
+          <span class="fact__value">5</span>
+          <span class="fact__label">级别设置（含 silent）</span>
         </div>
         <div class="fact">
-          <span class="fact__value" data-count="264">264</span>
+          <span class="fact__value" data-count="281">281</span>
           <span class="fact__label">测试用例</span>
         </div>
         <div class="fact">
-          <span class="fact__value">10×+</span>
-          <span class="fact__label">同步写入吞吐（保守估计）</span>
+          <span class="fact__value">0</span>
+          <span class="fact__label">运行时依赖</span>
         </div>
         <div class="fact">
           <span class="fact__value fact__value--mono">block</span>
@@ -132,11 +132,11 @@
     <section class="why section" id="why">
       <div class="section__head">
         <p class="eyebrow">为什么是 Logger</p>
-        <h2 class="section__title">为生产环境设计的日志库。</h2>
+        <h2 class="section__title">三种常用的日志配置。</h2>
         <p class="section__sub">高并发场景不丢日志、不阻塞业务，轮转压缩开箱即用。</p>
       </div>
       <div class="why__grid">
-        <article class="card reveal">
+        <article class="card">
           <div class="card__icon" aria-hidden="true">◷</div>
           <h3 class="card__title">文件轮转 + 压缩</h3>
           <p class="card__body">按大小轮转、按天数/数量清理，旧文件自动 gzip 压缩，活跃文件永远保留。</p>
@@ -145,7 +145,7 @@
           maxFiles: <span class="tok-num">30</span>, maxAge: <span class="tok-num">30</span>, compress: <span class="tok-kw">true</span> },
 })</code></pre>
         </article>
-        <article class="card reveal">
+        <article class="card">
           <div class="card__icon" aria-hidden="true">?</div>
           <h3 class="card__title">异步队列</h3>
           <p class="card__body">批量写入 + 定时刷新，<code>block</code> / <code>drop</code> 两种策略。磁盘持续写不进去时自动熔断降级，不会自旋拖死进程。</p>
@@ -155,7 +155,7 @@
   overflowStrategy: <span class="tok-str">'block'</span>,
 }</code></pre>
         </article>
-        <article class="card reveal">
+        <article class="card">
           <div class="card__icon" aria-hidden="true">!</div>
           <h3 class="card__title">脱敏 + 请求上下文</h3>
           <p class="card__body">密码、令牌按路径屏蔽；<code>requestId</code> 用 AsyncLocalStorage 自动带进每条日志。</p>
@@ -172,10 +172,10 @@ logger.runWithContext({ requestId }, () => {
     <section class="honest section" id="features">
       <div class="section__head">
         <p class="eyebrow">特性一览</p>
-        <h2 class="section__title">该有的都有，不该有的一个不多。</h2>
+        <h2 class="section__title">配置项与输出行为。</h2>
         <p class="section__sub">标准级别、事件钩子、子 logger、格式化——每一处都有明确用途。</p>
       </div>
-      <div class="table-wrap reveal">
+      <div class="table-wrap">
         <table>
           <thead>
             <tr><th>能力</th><th>说明</th></tr>
@@ -183,7 +183,7 @@ logger.runWithContext({ requestId }, () => {
           <tbody>
             <tr><td><code>标准日志级别</code></td><td><code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code> / <code>silent</code></td></tr>
             <tr><td><code>调用点信息</code></td><td>可选输出文件路径 + 行号（<code>includeStack</code>，默认关闭以保证性能）</td></tr>
-            <tr><td><code>脱敏</code></td><td><code>redact</code> 按路径屏蔽密码 / 令牌，<code>*</code> 匹配任意层级</td></tr>
+            <tr><td><code>脱敏</code></td><td><code>redact</code> 按路径屏蔽密码 / 令牌，<code>*</code> 只匹配一段路径</td></tr>
             <tr><td><code>请求上下文</code></td><td><code>runWithContext()</code> 自动携带 requestId / traceId</td></tr>
             <tr><td><code>自定义输出</code></td><td><code>transports</code> 接入 Sentry / Kafka，格式化懒执行</td></tr>
             <tr><td><code>文件管理</code></td><td>大小轮转、时间/数量清理、gzip 压缩</td></tr>
@@ -191,7 +191,7 @@ logger.runWithContext({ requestId }, () => {
             <tr><td><code>格式化</code></td><td>纯文本 / JSON / 自定义 <code>formatter</code></td></tr>
             <tr><td><code>事件钩子</code></td><td><code>levelChange</code>、<code>fileWriteError</code> 监听</td></tr>
             <tr><td><code>子 logger</code></td><td><code>logger.child('module')</code> 继承配置并限定命名空间</td></tr>
-            <tr><td><code>生命周期</code></td><td><code>flush()</code> 只刷盘 / <code>close()</code> 销毁；进程退出自动刷队列</td></tr>
+            <tr><td><code>生命周期</code></td><td><code>flush()</code> 等待当前批次 / <code>close()</code> 关闭输出；正常退出尝试清空队列</td></tr>
             <tr><td><code>模块格式</code></td><td>ESM + CJS 双构建，带 <code>exports</code> 映射</td></tr>
             <tr><td><code>pm2 / cluster</code></td><td>自动按进程拆分文件名，各进程只轮转自己的文件；可选信号刷盘</td></tr>
           </tbody>
@@ -199,25 +199,24 @@ logger.runWithContext({ requestId }, () => {
       </div>
     </section>
 
-    <!-- ── 1.1.0 更新 ─────────────────────────────────────── -->
+    <!-- ── 1.1.1 更新 ─────────────────────────────────────── -->
     <section class="honest section" id="changes">
       <div class="section__head">
-        <p class="eyebrow">v1.1.0</p>
-        <h2 class="section__title">这一版修的都是「会真出事」的。</h2>
-        <p class="section__sub">同一台机器、同一份基准脚本实测，数字可复现：<code>npm run bench</code>。</p>
+        <p class="eyebrow">v1.1.1</p>
+        <h2 class="section__title">1.1.1 修复了哪些问题？</h2>
+        <p class="section__sub">本次补丁修复文件热切换、异步队列和写入器关停，不更改日志器的公开接口。</p>
       </div>
-      <div class="table-wrap reveal">
+      <div class="table-wrap">
         <table>
           <thead>
             <tr><th>变更</th><th>之前</th><th>现在</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>block</code> 策略</td><td>磁盘写不进去时无限自旋，服务假死</td><td>退避 + 熔断 + 等待上限，降级为丢弃并上报</td></tr>
-            <tr><td>同步写入</td><td>每条日志 open / write / close</td><td>常驻文件句柄，<strong>一个数量级以上</strong>（Windows 更高）</td></tr>
-            <tr><td>默认配置</td><td>默认解析调用栈</td><td><code>includeStack</code> 默认关闭，默认配置 <strong>≈4–5×</strong></td></tr>
-            <tr><td>批量写入</td><td><code>maxSize: 2000</code> 会产出 67 KB 文件</td><td>按边界切分，最大 1.9 KB</td></tr>
-            <tr><td>循环引用判断</td><td>同一对象被引用两次就变成 <code>"[Circular]"</code></td><td>只有真环才标记，不再丢数据</td></tr>
-            <tr><td>合规</td><td>密码 / 令牌原样落盘</td><td><code>redact</code> 按路径屏蔽</td></tr>
+            <tr><td>子级文件目的地</td><td>已创建的子级可能继续写入已停用的队列</td><td>已有子级跟随拥有者切换文件目的地</td></tr>
+            <tr><td>共享 transport</td><td>关闭子级可能误关父级仍在使用的输出端</td><td>仅由拥有者释放共享输出端</td></tr>
+            <tr><td>热切换与关停</td><td>并发写入可能遇到正在关闭的写入器</td><td>先排空旧写入，新写入器再打开文件</td></tr>
+            <tr><td>队列容量</td><td>容量为 0 时第一条日志也可能丢失</td><td>无效容量回退到 5000，新队列立即执行容量限制</td></tr>
+            <tr><td>批量轮转</td><td>批次第一行可能超过当前分片剩余空间</td><td>同步和异步批量均按 UTF-8 字节边界切分</td></tr>
           </tbody>
         </table>
       </div>
@@ -273,7 +272,10 @@ logger.setLevel(<span class="tok-str">'silent'</span>);  <span class="tok-commen
       </div>
 
       <div class="demo__panel" id="tab-lifecycle" role="tabpanel" data-panel="lifecycle">
-        <pre class="demo__code"><code><span class="tok-comment">// 优雅关闭：flush 队列 + 关闭句柄（必须 await）</span>
+        <pre class="demo__code"><code><span class="tok-var">import</span> { createLogger } from <span class="tok-str">'@chaeco/logger'</span>
+const logger = createLogger({ name: 'api-service' })
+
+<span class="tok-comment">// 优雅关闭：flush 队列 + 关闭句柄（必须 await）</span>
 process.on(<span class="tok-str">'SIGTERM'</span>, <span class="tok-var">async</span> () =&gt; {
   <span class="tok-var">await</span> logger.close();
   process.exit(<span class="tok-num">0</span>);
@@ -290,21 +292,17 @@ dbLogger.info(<span class="tok-str">'Connected'</span>);  <span class="tok-comme
       </div>
 
       <div class="demo__panel" id="tab-context" role="tabpanel" data-panel="context">
-        <pre class="demo__code"><code><span class="tok-comment">// 每条请求独立上下文，无需手动往每行日志里塞 requestId</span>
-app.use((req, res, next) =&gt;
-  logger.runWithContext({ requestId: req.id }, next)
-);
+        <pre class="demo__code"><code><span class="tok-var">import</span> { createLogger } from <span class="tok-str">'@chaeco/logger'</span>
 
-<span class="tok-comment">// 敏感字段在进入任何输出通道之前就被替换</span>
-logger.info(<span class="tok-str">'登录'</span>, { user: { name: <span class="tok-str">'alice'</span>, pwd: <span class="tok-str">'hunter2'</span> } });
-<span class="tok-comment">// {"user":{"name":"alice","pwd":"[REDACTED]"},"context":{"requestId":"req-9f3a"}}</span>
-
-<span class="tok-comment">// 需要发到 Sentry / Kafka 时，加一个 transport 即可</span>
-<span class="tok-var">const</span> sentry: Transport = {
-  write: (entry, format) =&gt; {
-    <span class="tok-var">if</span> (entry.level === <span class="tok-str">'error'</span>) Sentry.captureMessage(format.plain());
-  },
-};</code></pre>
+const logger = createLogger({
+  file: { enabled: false },
+  format: { json: true, redact: ['user.pwd'] },
+})
+logger.runWithContext({ requestId: 'req-9f3a' }, () =&gt; {
+  logger.info('login', { user: { name: 'alice', pwd: 'demo' } })
+})
+<span class="tok-comment">// data.user.pwd → [REDACTED]</span>
+await logger.close()</code></pre>
       </div>
     </section>
 
@@ -315,7 +313,7 @@ logger.info(<span class="tok-str">'登录'</span>, { user: { name: <span class="
         <h2 class="section__title">按 QPS 选择参数。</h2>
         <p class="section__sub">不同并发级别有对应的推荐配置，审计/支付类业务务必用 <code>block</code>；吞吐优先则用 <code>drop</code>。</p>
       </div>
-      <div class="table-wrap reveal">
+      <div class="table-wrap">
         <table>
           <thead>
             <tr><th>并发级别</th><th>QPS</th><th>queueSize</th><th>batchSize</th><th>策略</th></tr>
@@ -334,8 +332,8 @@ logger.info(<span class="tok-str">'登录'</span>, { user: { name: <span class="
       <div class="cta__box">
         <p class="eyebrow">开始使用</p>
         <h2 class="cta__title">生产日志，开箱即用。</h2>
-        <pre class="cta__cmd"><code>$ npm install @chaeco/logger</code><span class="cta__cursor" aria-hidden="true"></span></pre>
-        <p class="cta__note">v1.1.0 · Node.js ≥ 18 · 全 TypeScript · MIT</p>
+        <pre class="cta__cmd"><code>npm install @chaeco/logger</code></pre>
+        <p class="cta__note">v1.1.1 · Node.js ≥ 18 · 全 TypeScript · MIT</p>
         <div class="cta__actions">
           <a class="btn btn--solid" href="https://github.com/chaeco/logger" target="_blank" rel="noopener">GitHub →</a>
           <a class="btn btn--ghost" href="https://github.com/chaeco/logger#readme" target="_blank" rel="noopener">阅读文档</a>

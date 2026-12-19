@@ -9,7 +9,7 @@
 
 ```bash
 npm run build          # Rollup → dist/index.js (CJS) + index.mjs (ESM) + index.d.ts
-npm test               # Jest (264 tests)
+npm test               # Jest (281 tests)
 npm run test:coverage  # Jest with coverage (阈值 90%，低于即失败)
 npm run typecheck      # src + tests + examples 全量类型检查
 npm run lint           # ESLint（src + tests + examples）

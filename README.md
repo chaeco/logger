@@ -2,15 +2,41 @@
 
 Node.js production logger: level filtering, size-rotated files with gzip, bounded async batch writes, path-based redaction, AsyncLocalStorage context, custom transports, pm2/cluster-safe filenames, zero runtime deps.
 
-[![npm version](https://img.shields.io/badge/version-1.1.0-blue.svg)](https://github.com/chaeco/logger)
+[![npm version](https://img.shields.io/badge/version-1.1.1-blue.svg)](https://github.com/chaeco/logger)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-264%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+[![Tests](https://img.shields.io/badge/tests-281%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+
+[简体中文](./README.zh-CN.md) · [Install](#install) · [Quick start](#quick-start) · [API](#api) · [Errors](#errors)
+
+<details open>
+<summary><strong>Architecture · From a log call to its outputs</strong></summary>
+
+```mermaid
+flowchart TD
+    Call["Logger.log"] --> Check{"Level passes and a sink is enabled?"}
+    Check -->|No| Stop["Skip entry"]
+    Check -->|Yes| Entry["Build LogEntry: context and optional data redaction"]
+    Entry --> Console["Console formatter"]
+    Entry --> File["File formatter and FileManager"]
+    Entry --> Custom["Custom transports"]
+    File -->|Direct| Writer["NodeWriter"]
+    File -->|Buffered| Queue["Bounded AsyncQueue"]
+    Queue -->|Batch| Writer
+    Writer --> Disk["Log files, rotation and optional gzip"]
+```
+
+The logger dispatches to enabled outputs in order: console, file, then transports. Only file writes can use the built-in batch queue. Redaction applies to `data`, not to the message or context.
+
+</details>
 
 **[English](./README.md) · [简体中文](./README.zh-CN.md) · [CHANGELOG](./CHANGELOG.md) · [llms.txt](./llms.txt) · [AGENTS.md](./AGENTS.md)**
 
 ## Install
+
+<details open>
+<summary>Package installation and runtime requirements</summary>
 
 ```bash
 npm install @chaeco/logger
@@ -23,10 +49,15 @@ npm install @chaeco/logger
 | Module formats | ESM (`import`) and CommonJS (`require`) |
 | TypeScript | shipped types, no `@types/*` package needed |
 
+</details>
+
 ## Quick start
 
+<details open>
+<summary>Create a logger, write entries and close it</summary>
+
 ```ts
-// quick-start.ts — run with: npx tsx quick-start.ts
+// Save as quick-start.mjs and run node quick-start.mjs
 import { createLogger } from '@chaeco/logger'
 
 const log = createLogger({
@@ -40,17 +71,25 @@ log.info('server started', { port: 3000 })
 log.warn('slow query', { ms: 3200 })
 log.error(new Error('db connection lost'))
 
-await log.flush() // write buffered lines to disk, the instance stays usable
+await log.flush() // wait for queued writes, the instance stays usable
 await log.close() // flush + release the file descriptor + close transports
 ```
 
 The log directory is created on the first write; `log.init()` forces it earlier. The package also ships a pre-built default instance (`import { logger } from '@chaeco/logger'`) writing to `./logs`; `createLogger()` is preferred because the configuration is explicit and injectable in tests.
 
+</details>
+
 ## API
+
+<details>
+<summary>Constructors, instance methods and types</summary>
 
 Runtime exports are `Logger`, `createLogger` and `logger`; the type exports are listed at the end of this section.
 
 ### `new Logger(options?) => Logger`
+
+<details>
+<summary>Create an instance with explicit options</summary>
 
 | Param | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -70,6 +109,9 @@ await log.close()
 
 #### Methods
 
+<details>
+<summary>Logging, configuration and lifecycle controls</summary>
+
 | Signature | Returns | Throws | Notes |
 |---|---|---|---|
 | `log(level, ...args)` | `void` | never | Entry point for dynamic levels; applies level filter, then sink check. |
@@ -84,7 +126,7 @@ await log.close()
 | `configureErrorHandling(options)` | `void` | never | Partial update: `silent`, `onError`, `fallbackToConsole`. |
 | `updateConfig(options)` | `Promise<void>` | does not reject | `level`, `console`, `errorHandling`, `format` apply in place; `file` and `async` rebuild the file writer. `name`, `transports`, `context`, `flushOnExit` are ignored. |
 | `on(type, handler)` / `off(type, handler)` | `void` | never | Types: `levelChange`, `fileWriteError`, `error`, `drop`. A throwing handler is isolated and logged to stderr. |
-| `flush()` | `Promise<void>` | does not reject | Drains the async queue and calls `transport.flush()`; the instance stays usable. |
+| `flush()` | `Promise<void>` | does not reject | Waits for writes already in progress, attempts to drain the current queue and calls `transport.flush()`; the instance stays usable. |
 | `close()` | `Promise<void>` | does not reject | Flushes, releases the file descriptor, closes transports. Final: later log calls return immediately. |
 | `handleProcessSignals(signals?, timeoutMs?)` | `() => void` (uninstall) | never | Defaults `['SIGINT', 'SIGTERM']` and `1000` ms. Closes on the signal, then re-raises the same signal so the default exit behavior is preserved. |
 | `getQueueStatus()` | `{ size, isWriting, degraded, dropped }` | never | All zeros when `async.enabled` is not set. |
@@ -106,7 +148,14 @@ log.getQueueStatus() // { size: 0, isWriting: false, degraded: false, dropped: 0
 await log.close()
 ```
 
+</details>
+
+</details>
+
 ### `createLogger(options?) => Logger`
+
+<details>
+<summary>Use the factory instead of the constructor</summary>
 
 | Param | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -124,7 +173,12 @@ log.warn('queue depth high', { depth: 812 })
 await log.close()
 ```
 
+</details>
+
 ### `logger`
+
+<details>
+<summary>Import the default instance</summary>
 
 Pre-configured with `name: 'app'`, `level: 'info'`, `file: { enabled: true, path: './logs', maxSize: 10485760, maxFiles: 30 }` and `console: { enabled: true, timestamp: true }`; it takes no parameters and throws nothing.
 
@@ -136,7 +190,12 @@ logger.info('script started') // writes ./logs/app-YYYY-MM-DD.log and one consol
 
 Because it is a shared singleton, two modules cannot configure it independently; use `createLogger()` for anything beyond a script.
 
+</details>
+
 ### Types
+
+<details>
+<summary>Option, entry and transport contracts</summary>
 
 | Type | Shape |
 |---|---|
@@ -156,9 +215,19 @@ Because it is a shared singleton, two modules cannot configure it independently;
 
 Every option with its default and semantics: [docs/reference.md](docs/reference.md).
 
+</details>
+
+</details>
+
 ## Behavior
 
+<details>
+<summary>How entries are filtered, formatted and delivered</summary>
+
 ### Log call shapes
+
+<details>
+<summary>Argument combinations and resulting fields</summary>
 
 | Call | `entry.message` | `entry.data` |
 |---|---|---|
@@ -172,7 +241,12 @@ Every option with its default and semantics: [docs/reference.md](docs/reference.
 
 Consequence worth remembering: an `Error` passed as the **second** argument lands in `data` and serializes to `{}`, because `JSON.stringify` sees no enumerable own properties on an `Error`. Pass the error first (`log.error(err)`) to capture `message`, `name` and `stack`.
 
+</details>
+
 ### Level filtering
+
+<details>
+<summary>Which entries pass the threshold</summary>
 
 Priority order, lowest to highest: `debug` 0, `info` 1, `warn` 2, `error` 3, `silent` 999. A call is emitted when `priority(call level) >= priority(configured level)`.
 
@@ -181,7 +255,12 @@ Priority order, lowest to highest: `debug` 0, `info` 1, `warn` 2, `error` 3, `si
 3. An unknown level string is never emitted (`priority === undefined`), so runtime garbage cannot slip through as `NaN` comparisons.
 4. `log('silent', ...)` is not filtered when the configured level is also `silent`; it is written with `level: 'silent'` because the comparison is `>=`.
 
+</details>
+
 ### Sink order and output
+
+<details>
+<summary>Console, file and custom transports</summary>
 
 A call that passes the level filter and has at least one sink runs, in this order: create `LogEntry` (context, redaction, optional caller info) → console → file → transports.
 
@@ -193,20 +272,35 @@ A call that passes the level filter and has at least one sink runs, in this orde
 
 If no sink is available the entry is never formatted. A transport that throws or rejects is reported and does not affect other sinks.
 
+</details>
+
 ### Console colors
+
+<details>
+<summary>How TTY detection affects formatting</summary>
 
 `console.colors` unset means auto-detection, resolved once at construction: a non-empty `NO_COLOR` disables colors, a non-empty `FORCE_COLOR` other than `0` forces them, otherwise colors follow `process.stdout.isTTY`. Empty-string values are ignored. `colors: true` always colors and `colors: false` never does, regardless of TTY. JSON mode never colors, because ANSI escapes would break parsing.
 
+</details>
+
 ### File rotation and gzip
+
+<details>
+<summary>When a file rolls over or gets compressed</summary>
 
 1. Every write first checks the local date; a date change re-initializes the writer on the new day's file and runs cleanup.
 2. The next write is compared against `maxSize`: when the file already holds content and `currentSize + bytes > maxSize`, a new shard is opened **before** writing. A single line larger than `maxSize` still goes to a fresh file, so a file can exceed `maxSize` by at most one line.
 3. Shard names are `{filename}-{YYYY-MM-DD}.log`, then `{filename}-{YYYY-MM-DD}.1.log`, `.2.log`, and so on; the starting index is the highest existing shard for that day, found with one `readdir`.
-4. Async batches are split at the same boundary by `writeBatch()`, so one batch cannot overrun `maxSize` by its own length.
+4. Both async writes and synchronous exit drains use UTF-8 byte counts. The first line in a batch also rotates a partially filled shard if it would cross the limit.
 5. gzip runs during cleanup, which happens on init, on rotation and on the date roll — never on a timer and never for today's files. For every past date that has managed `.log` shards, the shards are streamed in index order into `{filename}-{date}.log.gz` (existing archive merged first, written to `.log.gz.tmp`, then `rename`d into place), and the original shards are deleted only after the rename succeeds.
 6. Count-based pruning runs right after compression; without `compress` it runs directly during cleanup.
 
+</details>
+
 ### Retention
+
+<details>
+<summary>How old files are selected for removal</summary>
 
 | Setting | Semantics |
 |---|---|
@@ -216,13 +310,18 @@ If no sink is available the entry is never formatted. A transport that throws or
 
 "Managed" means the filename matches this writer's prefix and the full `{YYYY-MM-DD}[.n].log[.gz]` structure, so `app` never prunes another process's `app-pm1-…` files.
 
+</details>
+
 ### Async queue: flush, overflow, circuit breaker
+
+<details>
+<summary>Batch triggers, backpressure and recovery</summary>
 
 `async.enabled` defaults to `false`; without it each line is written synchronously through the persistent file descriptor.
 
 | Trigger | When |
 |---|---|
-| batch flush | queue length reaches `batchSize` (default `200`) |
+| batch flush | queue length reaches `batchSize` (positive integer; otherwise `200`) |
 | timer flush | every `flushInterval` ms (default `500`), timer is `unref`ed and skips empty or stopping queues |
 | overflow flush | while the queue is full and `block` is waiting, a non-writing queue is flushed |
 
@@ -240,18 +339,30 @@ Failure handling:
 3. At `failureThreshold` (default `10`) consecutive failures the breaker opens: `degraded` becomes `true` and new lines are dropped without retrying.
 4. The timer keeps probing at `flushInterval`; one successful flush resets `consecutiveFailures` to `0` and closes the breaker.
 5. Backoff delay is `min(backoffBase * 2^(failures-1), backoffMax)`, defaults `50` ms base and `2000` ms cap.
-6. `dropped` counts every discard (drop strategy, open breaker, `blockTimeout` expiry). The `drop` event fires on the first drop and then every 1000th; the payload is `{ dropped: total }`.
+6. `dropped` counts every discard (drop strategy, open breaker, `blockTimeout` expiry or shutdown retry exhaustion). The `drop` event fires on the first drop and then every 1000th; the payload is `{ dropped: total }`.
 
-`close()` stops the timer, refuses new lines, and flushes until the queue is empty with a bounded attempt count; leftovers are reported as `<n> unwritten messages were discarded on shutdown` with context `async_queue_stop`.
+`flush()` waits for an in-flight file batch and attempts to write the lines already queued. It does not wait for future log calls or force `fsync`. Check the error handler for failed writes.
+
+`close()` stops the timer, refuses new lines, waits for the active batch and retries remaining writes a bounded number of times; leftovers are reported as `<n> unwritten messages were discarded on shutdown` with context `async_queue_stop`.
+
+</details>
 
 ### Exit and signal flushing
+
+<details>
+<summary>Draining pending entries before shutdown</summary>
 
 1. With `async.enabled`, `flushOnExit` (default `true`) and a FileManager owned by this instance, a single `process.once('exit')` hook is installed per process; it drains the queue synchronously and writes without retries.
 2. `flushOnExit: false`, `close()`, or a child logger removes that instance from the flush set.
 3. Explicit `process.exit()` and uncaught exceptions still emit `exit`, so the queue is flushed before the process ends. The real gap is signals: `SIGINT` / `SIGTERM` / `SIGKILL` never run `exit` handlers.
 4. For signals, call `handleProcessSignals()`: it removes its own listeners, races `close()` against `timeoutMs` (default `1000`), then re-raises the signal so exit codes and pm2 behavior stay unchanged.
 
+</details>
+
 ### Redaction scope
+
+<details>
+<summary>Which fields can be masked</summary>
 
 `format.redact` is applied in `createLogEntry`, once, before any sink, and it rewrites **only the `data` argument**. `message` and `context` (static `context` and `runWithContext` fields) are written verbatim.
 
@@ -265,14 +376,24 @@ Failure handling:
 | Cost | Zero copies when `redact` is unset. |
 | Guards | Depth beyond 20 becomes `[Truncated: depth]`; a real cycle becomes `[Circular]`; `Error` values become `{ name, message, stack }`; `Date` values are kept. |
 
+</details>
+
 ### Request context
+
+<details>
+<summary>Propagate fields across asynchronous calls</summary>
 
 1. `runWithContext(fields, fn)` stores fields in an `AsyncLocalStorage` store scoped to `fn`, so anything logged inside — including in awaited continuations — carries them.
 2. `new Logger({ context })` supplies static fields.
 3. `getContext()` merges static first, dynamic second; the same merge produces `entry.context`, so a dynamic key shadows a static key.
 4. Context appears as the `context` field in JSON output and as a trailing serialized object in plain text; it is not redacted.
 
+</details>
+
 ### Multi-process filenames
+
+<details>
+<summary>How each worker gets its own files</summary>
 
 | Configuration | Behavior |
 |---|---|
@@ -282,11 +403,23 @@ Failure handling:
 
 Each process then rotates, compresses and prunes only its own files, so `maxFiles` is a per-process budget (3 workers × `maxFiles: 7` = up to 21 files). Sharing a filename set is unsupported: writers keep their own `currentFileSize`, shards can reach twice `maxSize`, and pruning deletes files another process is still writing. Environment values are sanitized to `[A-Za-z0-9_-]`.
 
+</details>
+
 ### Child loggers
 
-`child(name)` copies `level`, `console`, `format`, `errorHandling`, `transports` and static `context`, sets the name to `parent:child`, and shares the parent `FileManager`, event handler list and caller-info cache. Per-instance state that is *not* inherited: `flushOnExit` is forced to `false` for the child (the parent's exit hook flushes the shared queue), and `updateConfig({ file })` on a child is ignored with a stderr warning because the writer belongs to the parent.
+<details>
+<summary>What children inherit and share</summary>
+
+`child(name)` copies `level`, `console`, `format`, `errorHandling`, `transports` and static `context`, sets the name to `parent:child`, and shares the parent `FileManager`, event handler list and caller-info cache. Per-instance state that is *not* inherited: `flushOnExit` is forced to `false` for the child (the parent's exit hook flushes the shared queue), and only the owner can change the shared file destination or async policy. Unsupported child file settings emit a warning.
+
+Existing children follow file destination changes. A child may disable its own file output; closing it never closes shared transports. Close the owner to drain all earlier writes and release shared resources. Invalid queue capacities (non-positive or not safe integers) fall back to 5000.
+
+</details>
 
 ### Timestamps and JSON
+
+<details>
+<summary>How formats differ across outputs</summary>
 
 1. `entry.timestamp` is always produced as `YYYY-MM-DD HH:mm:ss.SSS`.
 2. `format.timestampFormat` re-renders that string for plain-text output (file and non-JSON console). Tokens: `YYYY`, `MM`, `DD`, `HH`, `mm`, `ss`, `SSS`; each may appear more than once. JSON output always keeps the raw `YYYY-MM-DD HH:mm:ss.SSS` value.
@@ -295,7 +428,14 @@ Each process then rotates, compresses and prunes only its own files, so `maxFile
 5. `format.maxMessageLength` truncates `message` and the serialized `data` with a `…(+N chars)` marker, so truncated results are slightly longer than the limit. In JSON mode the `data` field is replaced by that truncated string, which keeps the line parseable.
 6. `format.includeStack` (default `false`) parses the call site into `entry.file` / `entry.line`, filtered of internal frames and cached per unique short stack (max 1000 entries). It costs a stack capture per line — measured about 5 to 7 times slower in [docs/performance.md](docs/performance.md).
 
+</details>
+
+</details>
+
 ## Errors
+
+<details>
+<summary>Failure contexts and recovery options</summary>
 
 No exception escapes the library: internal failures are reported to `errorHandling.onError(error, context)` and to `error` / `fileWriteError` events. With the default `errorHandling.silent: true` nothing is printed to stderr; `silent: false` prints `[Logger] <context>: <message>`, and `fallbackToConsole: true` additionally reprints the failed entry.
 
@@ -308,14 +448,19 @@ No exception escapes the library: internal failures are reported to `errorHandli
 | `file_write` — write error or already-thrown writer error | a file write failed for one entry | `fileWriteError` and `error` events fire; optional console fallback. Console and transports still get the entry. |
 | `file_write_sync` — write error | the exit hook could not write | No retry at exit; the line is lost. |
 | `async_queue_flush` — write error | a batch flush failed | Batch is re-queued at the head, backoff applies, breaker opens at `failureThreshold`. |
-| `async_queue_stop` — `<n> unwritten messages were discarded on shutdown` | `close()` finished with a non-empty queue | Lines are lost; raise `flushInterval` or lower `batchSize` if this recurs. |
+| `async_queue_stop` — `<n> unwritten messages were discarded on shutdown` | `close()` exhausted its retries and discarded the remaining lines | Lines are lost; check writer errors and disk throughput first. Shorten `flushInterval` if a long interval builds up a backlog. |
 | `transport_write` — thrown value | a `Transport.write()` threw or rejected | The transport is skipped for that entry, others continue. |
 | `transport_flush` — thrown value | a `Transport.flush()` threw | Reported, `flush()` continues. |
 | `transport_close` — thrown value | a `Transport.close()` threw | Reported, `close()` continues. |
 
 Three failures bypass `errorHandling` and use `console` directly: a child logger reconfigured with `file` options, a failed `FileManager.close()` during `updateConfig`, and an exception thrown by a user event handler or `onError` callback. They are printed with `console.warn` / `console.error` so they cannot be hidden by `silent: true`.
 
+</details>
+
 ## Compatibility
+
+<details>
+<summary>Runtime, module formats and upgrade notes</summary>
 
 | Item | Value | Notes |
 |---|---|---|
@@ -331,6 +476,9 @@ Browser bundlers reject the package on purpose: `fs`, `zlib` and `async_hooks` h
 
 ### Upgrading
 
+<details>
+<summary>Changes to defaults and file naming</summary>
+
 Four defaults changed in 1.1.0; most projects need no code change, but check each:
 
 - `format.includeStack` is now `false` — add `format: { includeStack: true }` if you rely on `(file:line)`.
@@ -342,7 +490,14 @@ pm2 / cluster users: filenames now include the process (`app-pm0-2026-12-11.log`
 
 Full guide with before/after snippets: [docs/migration-1.1.md](docs/migration-1.1.md).
 
+</details>
+
+</details>
+
 ## Docs
+
+<details>
+<summary>Reference, examples and supporting guides</summary>
 
 | File | Contents |
 |---|---|
@@ -353,7 +508,7 @@ Full guide with before/after snippets: [docs/migration-1.1.md](docs/migration-1.
 | [docs/examples.md](docs/examples.md) | One recipe per feature: redaction, context, transports, lifecycle. |
 | [docs/performance.md](docs/performance.md) | Measured numbers and the switches behind them (`npm run bench` reproduces). |
 | [docs/migration-1.1.md](docs/migration-1.1.md) | 1.0 → 1.1 upgrade checklist with before/after snippets. |
-| [AGENTS.md](AGENTS.md) | Repository map, commands, conventions, pitfalls for automated contributors. |
+| [AGENTS.md](AGENTS.md) | Contribution rules and required checks. |
 | [CHANGELOG.md](CHANGELOG.md) | Release history. |
 | [llms.txt](llms.txt) | LLM-oriented index: quick facts, minimal example, per-export API lines, constraints. |
 | [llms-full.txt](llms-full.txt) | Every doc above concatenated by `npm run docs:llms`. |
@@ -364,6 +519,13 @@ Site: [English](https://chaeco.github.io/logger/en/) · [中文](https://chaeco.
 
 `npm run docs:check` verifies version, Node requirement, test count, retired claims, relative links, export coverage and the generated `llms-full.txt`; CI runs it on every push.
 
+</details>
+
 ## License
 
+<details>
+<summary>License and copyright</summary>
+
 MIT © [chaeco](https://github.com/chaeco)
+
+</details>

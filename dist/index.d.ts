@@ -159,7 +159,7 @@ interface FormatOptions {
     json?: boolean;
     /** JSON 缩进空格数（仅当 json=true 时生效），0 表示不缩进 */
     jsonIndent?: number;
-    /** 需要脱敏的字段路径，例如 ['user.pwd', 'headers.authorization', 'req.body.secret']；'*' 匹配任意层级 */
+    /** 需要脱敏的字段路径，例如 ['user.pwd', 'headers.authorization', 'req.body.secret']；'*' 只匹配一段路径 */
     redact?: string[];
     /** 单条日志（消息或序列化后的 data）的最大字符数，超出部分截断，0 表示不限制 */
     maxMessageLength?: number;
@@ -170,12 +170,12 @@ interface FormatOptions {
 interface AsyncWriteOptions {
     /** 是否启用异步写入，默认为 false */
     enabled?: boolean;
-    /** 写入队列最大长度，默认为 5000。
+    /** 写入队列最大长度，须为正安全整数，否则使用默认值 5000。
      *  - 低并发（< 1000 req/s）：1000-2000 可接受
      *  - 中等并发（1000-10000 req/s）：3000-5000 推荐
      *  - 高并发（> 10000 req/s）：8000-10000 推荐 */
     queueSize?: number;
-    /** 批量写入的最大条数，默认为 200。
+    /** 批量写入的最大条数，须为正安全整数，否则使用默认值 200。
      *  - 低并发：50-100
      *  - 中等并发：100-200
      *  - 高并发：300-500 */
@@ -251,11 +251,17 @@ declare class FileManager {
     private readonly reporter;
     private readonly onDrop?;
     private lastInitAttempt;
-    constructor(options?: FileOptions, asyncOptions?: AsyncWriteOptions, reporter?: ErrorReporter, onDrop?: (total: number) => void);
+    private ready?;
+    private readonly activeWrites;
+    private closing?;
+    constructor(options?: FileOptions, asyncOptions?: AsyncWriteOptions, reporter?: ErrorReporter, onDrop?: (total: number) => void, predecessor?: Promise<void>);
     /** 提前初始化（可选，首次写入时也会自动初始化） */
     init(): void;
     write(message: string): Promise<void>;
-    /** 把队列中剩余消息全部刷到磁盘 */
+    private writeAccepted;
+    private writeReadyBatch;
+    private ensureInitialized;
+    /** 等待当前批次，尝试排空调用时已入队的消息；写入失败时保留队列。 */
     flush(): Promise<void>;
     /** 获取当前文件配置（只读），供 child logger 复制时使用 */
     getOptions(): Readonly<Required<FileOptions>>;
@@ -263,6 +269,7 @@ declare class FileManager {
     getAsyncOptions(): Readonly<AsyncWriteOptions> | undefined;
     /** 关闭存储，刷新剩余队列并释放文件句柄 */
     close(): Promise<void>;
+    private closeAccepted;
     /**
      * 同步兜底刷新：进程即将退出时使用。
      * 只能处理同步部分——队列里的消息走同步追加，避免最后一批日志丢失。
@@ -286,9 +293,15 @@ declare class FileManager {
 declare class Logger {
     private level;
     private readonly name;
-    private fileManager;
-    private readonly ownsFileManager;
-    private fileEnabled;
+    private localFileManager?;
+    private fileOwner?;
+    private readonly ownsLocalFileManager;
+    private fileEnabledOverride?;
+    private retirement?;
+    private closing?;
+    private get ownsFileManager();
+    private get fileManager();
+    private get fileEnabled();
     private consoleEnabled;
     private readonly formatter;
     private callerInfoHelper;
@@ -335,6 +348,7 @@ declare class Logger {
     /** 把缓冲中的日志全部刷到磁盘 */
     flush(): Promise<void>;
     close(): Promise<void>;
+    private closeResources;
     /**
      * 接管进程信号，先刷盘再按原语义退出。返回卸载函数。
      *

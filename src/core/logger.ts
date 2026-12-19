@@ -66,9 +66,22 @@ function detectColorSupport(): boolean {
 export class Logger {
   private level: LogLevel
   private readonly name: string | undefined
-  private fileManager: FileManager | undefined
-  private readonly ownsFileManager: boolean
-  private fileEnabled: boolean
+  private localFileManager?: FileManager
+  private fileOwner?: Logger
+  private readonly ownsLocalFileManager: boolean
+  private fileEnabledOverride?: boolean
+  private retirement?: Promise<void>
+  private closing?: Promise<void>
+
+  private get ownsFileManager(): boolean {
+    return !this.fileOwner && this.ownsLocalFileManager
+  }
+  private get fileManager(): FileManager | undefined {
+    return this.fileOwner ? this.fileOwner.localFileManager : this.localFileManager
+  }
+  private get fileEnabled(): boolean {
+    return this.fileEnabledOverride ?? this.fileOwner?.fileEnabled ?? true
+  }
   private consoleEnabled: boolean
   private readonly formatter: LogFormatter
   private callerInfoHelper = new CallerInfoHelper()
@@ -93,16 +106,16 @@ export class Logger {
   constructor(options: LoggerOptions = {}, sharedFileManager?: FileManager) {
     this.level = options.level ?? 'info'
     this.name = options.name
-    this.ownsFileManager = !sharedFileManager
-    this.fileEnabled = options.file?.enabled ?? true
+    this.ownsLocalFileManager = !sharedFileManager
+    this.fileEnabledOverride = options.file?.enabled
     this.transports = options.transports ? [...options.transports] : []
     this.staticContext = options.context
     this.flushOnExit = options.flushOnExit ?? true
 
     if (sharedFileManager) {
-      this.fileManager = sharedFileManager
+      this.localFileManager = sharedFileManager
     } else if (options.file?.enabled !== false) {
-      this.fileManager = new FileManager(
+      this.localFileManager = new FileManager(
         options.file,
         options.async,
         this.reportError,
@@ -139,6 +152,7 @@ export class Logger {
   // ─── 初始化 ──────────────────────────────────────────────
 
   init(): void {
+    if (this.closed || this.fileOwner?.closed) return
     this.fileManager?.init()
   }
 
@@ -162,7 +176,7 @@ export class Logger {
    * 同时配合 `levelEnabled()` 可以避免构造昂贵的日志参数。
    */
   log(level: LogLevel, ...args: any[]): void {
-    if (this.closed) return
+    if (this.closed || this.fileOwner?.closed) return
     if (!this.shouldLog(level)) return
     if (!this.hasAnySink()) return
 
@@ -228,6 +242,7 @@ export class Logger {
   }
 
   async updateConfig(options: LoggerOptions): Promise<void> {
+    if (this.closed || this.fileOwner?.closed) return
     if (options.level !== undefined) this.setLevel(options.level)
     if (options.console !== undefined) {
       this.consoleEnabled = options.console.enabled ?? this.consoleEnabled
@@ -239,75 +254,45 @@ export class Logger {
     if (options.errorHandling) this.configureErrorHandling(options.errorHandling)
     if (options.format) this.configureFormat(options.format)
 
-    const asyncChanged = options.async !== undefined
-
-    if (options.file !== undefined) {
-      this.fileEnabled = options.file.enabled ?? this.fileEnabled
-
-      if (!this.ownsFileManager) {
-        // child logger 共享父级 FileManager，文件配置变更不生效
-        if (options.file.enabled !== false) {
-          console.warn(
-            '@chaeco/logger: updateConfig file options ignored for child logger (shares parent FileManager)'
-          )
-        }
-      } else if (options.file.enabled === false) {
-        if (this.fileManager) {
-          try {
-            await this.fileManager.close()
-          } catch (e) {
-            console.warn(
-              '@chaeco/logger: Failed to close FileManager while disabling file output:',
-              e instanceof Error ? e.message : String(e)
-            )
-          }
-          pendingFlushers.delete(this.fileManager)
-          this.fileManager = undefined
-        }
-      } else {
-        // 文件配置变更时重建 FileManager（路径/轮转/压缩/异步策略）
-        if (this.fileManager) {
-          try {
-            await this.fileManager.close()
-          } catch (e) {
-            console.warn(
-              '@chaeco/logger: Failed to close previous FileManager while applying file config changes:',
-              e instanceof Error ? e.message : String(e)
-            )
-          }
-          pendingFlushers.delete(this.fileManager)
-        }
-        const mergedFile = { ...this.fileManager?.getOptions(), ...options.file }
-        const mergedAsync = options.async ?? this.fileManager?.getAsyncOptions()
-        this.fileManager = new FileManager(
-          mergedFile,
-          mergedAsync,
-          this.reportError,
-          this.handleDrop
-        )
-        if (mergedAsync?.enabled && this.flushOnExit) registerExitFlush(this.fileManager)
-      }
-    } else if (asyncChanged && this.ownsFileManager && this.fileManager) {
-      // 只改异步策略：用现有文件配置重建
-      const mergedAsync = { ...this.fileManager.getAsyncOptions(), ...options.async }
-      const fileOptions = this.fileManager.getOptions()
-      try {
-        await this.fileManager.close()
-      } catch (e) {
+    if (!options.file && !options.async) return
+    if (options.file?.enabled !== undefined) this.fileEnabledOverride = options.file.enabled
+    if (!this.ownsFileManager) {
+      if (options.file && options.file.enabled !== false) {
         console.warn(
-          '@chaeco/logger: Failed to close FileManager while applying async config changes:',
-          e instanceof Error ? e.message : String(e)
+          '@chaeco/logger: updateConfig file options ignored for child logger (shares parent FileManager)'
         )
       }
-      pendingFlushers.delete(this.fileManager)
-      this.fileManager = new FileManager(
-        fileOptions,
+      return
+    }
+    const previous = this.localFileManager
+    if (!previous && !options.file) return
+
+    // 先确定每条日志的归属；新写入器等待旧写入器完全关闭再访问文件，
+    // 同一路径连续切换异步策略时也不能出现两个并行轮转的文件句柄。
+    const retired = previous
+      ? previous
+          .close()
+          .catch((e: unknown) => {
+            console.warn('@chaeco/logger: Failed to close previous FileManager:', e)
+          })
+          .finally(() => pendingFlushers.delete(previous))
+      : this.retirement
+    this.retirement = retired
+    if (this.fileEnabled) {
+      const mergedAsync = { ...previous?.getAsyncOptions(), ...options.async }
+      this.localFileManager = new FileManager(
+        { ...previous?.getOptions(), ...options.file },
         mergedAsync,
         this.reportError,
-        this.handleDrop
+        this.handleDrop,
+        retired
       )
-      if (mergedAsync.enabled && this.flushOnExit) registerExitFlush(this.fileManager)
+      if (mergedAsync.enabled && this.flushOnExit) registerExitFlush(this.localFileManager)
+    } else {
+      this.localFileManager = undefined
     }
+    await retired
+    if (this.retirement === retired) this.retirement = undefined
   }
 
   // ─── 事件 ────────────────────────────────────────────────
@@ -342,17 +327,11 @@ export class Logger {
       context: this.staticContext,
       flushOnExit: false,
     }
-    const fmOpts = this.fileManager?.getOptions()
-    if (this.fileManager && fmOpts) {
-      // 注意：child logger 与父级共享同一个 FileManager（见下方 new Logger(opts, this.fileManager)），
-      // 这里的 file 配置仅用于让子级携带配置信息，实际写入路径/轮转/压缩均由共享的父级 FileManager 决定。
-      opts.file = { ...fmOpts, enabled: true }
-      opts.async = this.fileManager.getAsyncOptions()
-    } else {
-      opts.file = { enabled: false }
-    }
-
-    const child = new Logger(opts, this.fileManager)
+    // 不复制拥有者的文件句柄。即使父级尚未开启文件，旧子级也会看到之后的新目的地。
+    opts.file = { enabled: false }
+    const child = new Logger(opts)
+    child.fileOwner = this.fileOwner ?? this
+    child.fileEnabledOverride = this.fileOwner ? this.fileEnabledOverride : undefined
     // 共享事件总线与调用点缓存：子级的问题父级也能收到，缓存不重复占内存
     child.eventHandlers = this.eventHandlers
     child.callerInfoHelper = this.callerInfoHelper
@@ -363,7 +342,10 @@ export class Logger {
 
   /** 把缓冲中的日志全部刷到磁盘 */
   async flush(): Promise<void> {
-    await this.fileManager?.flush()
+    if (this.closed || this.fileOwner?.closed) return
+    const retirement = (this.fileOwner ?? this).retirement
+    const writer = this.fileManager
+    await Promise.all([retirement, writer?.flush()])
     for (const transport of this.transports) {
       try {
         await transport.flush?.()
@@ -373,9 +355,16 @@ export class Logger {
     }
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return
+  close(): Promise<void> {
+    if (this.closing) return this.closing
     this.closed = true
+    this.closing = this.closeResources()
+    return this.closing
+  }
+
+  private async closeResources(): Promise<void> {
+    // 子级只关闭自身日志入口；文件和 transport 都由它们的拥有者释放。
+    if (this.fileOwner) return
 
     if (this.fileManager && this.ownsFileManager) {
       try {
@@ -385,6 +374,7 @@ export class Logger {
       }
       pendingFlushers.delete(this.fileManager)
     }
+    if (this.retirement) await this.retirement
 
     for (const transport of this.transports) {
       try {
