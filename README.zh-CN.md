@@ -6,7 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/测试-281%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+[![Tests](https://img.shields.io/badge/测试-287%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
 
 [English](./README.md) · [安装](#安装) · [快速开始](#快速开始) · [API](#api) · [错误](#错误)
 

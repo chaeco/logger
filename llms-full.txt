@@ -119,7 +119,7 @@ Node.js production logger: level filtering, size-rotated files with gzip, bounde
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-3178c6.svg)](https://www.typescriptlang.org/)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D18-339933.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-281%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
+[![Tests](https://img.shields.io/badge/tests-287%20passing-brightgreen.svg)](https://github.com/chaeco/logger)
 
 [简体中文](./README.zh-CN.md) · [Install](#install) · [Quick start](#quick-start) · [API](#api) · [Errors](#errors)
 
